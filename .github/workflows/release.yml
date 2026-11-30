@@ -31,17 +31,31 @@ jobs:
                   path: out/
                   if-no-files-found: error
 
-    publish:
-        needs: natives
+    # Each build is its own job, so a failed upload reruns only the upload.
+    wasm:
         runs-on: ubuntu-22.04
-        permissions:
-            contents: write
         steps:
             - uses: actions/checkout@v5
             - uses: dtolnay/rust-toolchain@master
               with:
                   toolchain: "1.97"
                   targets: wasm32-unknown-unknown
+            - run: scripts/build-wasm.sh
+            - run: npm pkg set version="${GITHUB_REF_NAME#v}" && npm pack
+              working-directory: packages/renderer
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: wasm
+                  path: |
+                      packages/renderer/*.tgz
+                      packages/renderer/plusrenderer.wasm
+                  if-no-files-found: error
+
+    java:
+        needs: natives
+        runs-on: ubuntu-22.04
+        steps:
+            - uses: actions/checkout@v5
             - uses: actions/download-artifact@v8
               with:
                   pattern: natives-*
@@ -57,18 +71,59 @@ jobs:
             - uses: gradle/actions/setup-gradle@v6
             - run: ./gradlew build -Pversion="${GITHUB_REF_NAME#v}"
               working-directory: java
-            - run: scripts/build-wasm.sh
-            - run: npm pkg set version="${GITHUB_REF_NAME#v}" && npm pack
-              working-directory: packages/renderer
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: java
+                  path: java/build/libs/*.jar
+                  if-no-files-found: error
+
+    release:
+        needs: [wasm, java]
+        runs-on: ubuntu-22.04
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/download-artifact@v8
+              with:
+                  pattern: natives-*
+                  path: natives
+                  merge-multiple: true
+            - uses: actions/download-artifact@v8
+              with:
+                  name: wasm
+                  path: dist
+            - uses: actions/download-artifact@v8
+              with:
+                  name: java
+                  path: dist
             - run: |
-                  mkdir dist
-                  for f in target/java-resources/natives/plusrenderer/*/*; do
+                  for f in natives/natives/plusrenderer/*/*; do
                       platform=$(basename "$(dirname "$f")") name=$(basename "$f")
                       cp "$f" "dist/${name%.*}-$platform.${name##*.}"
                   done
-            - run: gh release upload "$GITHUB_REF_NAME" java/build/libs/*.jar packages/renderer/*.tgz packages/renderer/plusrenderer.wasm dist/* --clobber
+                  ls -l dist
+            - run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"
               env:
                   GH_TOKEN: ${{ github.token }}
+
+    # Gradle rebuilds the jar from the natives artifacts, which takes seconds without any Rust.
+    maven:
+        needs: java
+        runs-on: ubuntu-22.04
+        steps:
+            - uses: actions/checkout@v5
+            - uses: actions/download-artifact@v8
+              with:
+                  pattern: natives-*
+                  path: target/java-resources
+                  merge-multiple: true
+            - uses: actions/setup-java@v5
+              with:
+                  distribution: temurin
+                  java-version: |
+                      8
+                      21
+            - uses: gradle/actions/setup-gradle@v6
             - run: ./gradlew publishMavenPublicationToReposiliteRepository -Pversion="${GITHUB_REF_NAME#v}"
               working-directory: java
               env:
