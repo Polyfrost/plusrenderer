@@ -86,6 +86,8 @@ pub struct Buffers {
     pub positions: Vec<f32>,
     /// 0..1 across the bound image.
     pub uvs: Vec<f32>,
+    /// Distance along the view axis, one per vertex, for perspective-correct texturing.
+    pub depths: Vec<f32>,
     /// 0xAARRGGBB, lighting baked in.
     pub colors: Vec<u32>,
     pub indices: Vec<u16>,
@@ -134,6 +136,7 @@ impl Buffers {
     ) {
         self.positions.clear();
         self.uvs.clear();
+        self.depths.clear();
         self.colors.clear();
         self.indices.clear();
         self.runs.clear();
@@ -408,6 +411,7 @@ impl Buffers {
                 let [x, y] = proj.point(v.pos);
                 self.positions.extend_from_slice(&[x, y]);
                 self.uvs.extend_from_slice(&v.uv);
+                self.depths.push(-v.pos[2]);
                 self.colors.push(color);
             }
 
