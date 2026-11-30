@@ -1346,7 +1346,7 @@ impl Slot {
         self.emote_at.is_some() && self.asset.as_ref().is_some_and(|a| a.kind == Kind::Emote)
     }
 
-    fn pose_emote(&mut self) {
+    fn pose_emote(&mut self, player: bool) {
         let Slot {
             emote,
             pose,
@@ -1367,9 +1367,25 @@ impl Slot {
                 hide(&mut props.pose.0);
             }
         }
-        let Some(model) = model.as_ref().filter(|_| emote.live) else {
+        let Some(model) = model.as_ref() else {
             return;
         };
+        if !emote.live {
+            // A plain clip on the player (`load_animation`): head and arms ride the body, as in an emote.
+            let body = emote_bones
+                .body
+                .filter(|&b| player && binds.iter().flatten().flatten().any(|&bone| bone == b));
+            if let Some(body) = body {
+                emote.carried.extend(
+                    emote_bones
+                        .carried
+                        .iter()
+                        .flatten()
+                        .map(|&bone| (bone, body)),
+                );
+            }
+            return;
+        }
         *moving = true;
         let w = emote.weight;
         weigh(&mut pose.0, w);
@@ -2508,7 +2524,7 @@ impl Scene {
             slot.reaction = slot.animate(&pass, play, left, wearers, &mut self.events);
             slot.placed = slot.place_pet(&input.root, input.role, input.wearer, wearers);
             left = slot.fuel;
-            slot.pose_emote();
+            slot.pose_emote(player_slot == Some(number));
             slot.fired.clear();
             if slot.asset.as_ref().is_some_and(|a| !a.effects.is_empty()) {
                 slot.fired.append(&mut self.events);
@@ -4142,6 +4158,27 @@ mod tests {
     fn draw(scene: &mut Scene, seconds: f32) -> &Buffers {
         scene.pose(seconds);
         scene.build(&Camera::orbit(180.0, 0.0, 62.0, [0.0, 18.0, 0.0]), [256.0, 256.0])
+    }
+
+    #[test]
+    fn a_plain_player_clip_carries_the_head_and_arms_with_the_body() {
+        let twist = r#"{"animations":{"twist":{"loop":true,"animation_length":1,
+            "bones":{"body":{"rotation":[0,30,20],"position":[0,1,0]}}}}}"#;
+        let mut scene = Scene::default();
+        scene.load_player(0, Arms::Wide);
+        scene.load_animation(0, twist).unwrap();
+        scene.play(0, 0.0);
+        scene.pose(0.5);
+        let slot = &scene.slots[0];
+        let model = slot.model.as_ref().unwrap();
+        let body = slot.transforms[model.bone("body").unwrap()];
+        for name in ["head", "rightArm", "leftArm"] {
+            let bone = model.bone(name).unwrap();
+            let tf = slot.transforms[bone];
+            let pivot = model.bones[bone].pivot;
+            let (got, want) = (tf.point(pivot), body.point(pivot));
+            assert!((0..3).all(|i| (got[i] - want[i]).abs() < 1e-4), "{name}: {got:?} vs {want:?}");
+        }
     }
 
     fn scene_with_hat() -> Scene {
