@@ -189,7 +189,7 @@ fn attach(model: &mut Model, slot: BodySlot, anchor: Option<&'static str>) {
         let first = group[0].1;
         let shared = first.filter(|_| group.iter().all(|&&(_, t)| t == first));
         match shared {
-            Some(target) if model.bone(target).is_none() => attach.push((top, target)),
+            Some(target) => attach.push((top, target)),
             _ => attach.extend(group.iter().filter_map(|&&(i, t)| Some((i, t?)))),
         }
     }
@@ -364,6 +364,21 @@ mod tests {
         let left = wings.bone("leftWing").unwrap();
         assert_eq!(wings.bones[left].parent, wings.bone("wings"));
         assert_eq!(parent_of(&wings, "wings"), Some("body"));
+    }
+
+    #[test]
+    fn a_group_named_like_its_target_keeps_its_tilt() {
+        let mut wings = model(
+            r#"[{"name":"body","pivot":[0,0,0]},
+                {"name":"wings","parent":"body","pivot":[0,21,2],"rotation":[-25,0,0]},
+                {"name":"left","parent":"wings","pivot":[2,25,3],"cubes":[{"origin":[2,24,3],"size":[13,2,1],"uv":[0,0]}]},
+                {"name":"right","parent":"wings","pivot":[-2,25,3],"cubes":[{"origin":[-15,24,3],"size":[13,2,1],"uv":[0,0]}]}]"#,
+        );
+        attach(&mut wings, BodySlot::Wings, None);
+        for name in ["left", "right"] {
+            assert_eq!(wings.bones[wings.bone(name).unwrap()].parent, wings.bone("wings"), "{name}");
+        }
+        assert_eq!(parent_of(&wings, "body"), Some("body"));
     }
 
     #[test]
