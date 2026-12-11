@@ -12,8 +12,11 @@ pub struct Parts {
     pub animation: Option<usize>,
     pub texture: Option<usize>,
     pub sheet: Option<usize>,
+    pub glow: Option<usize>,
     pub controllers: Vec<usize>,
 }
+
+const GLOW_SUFFIXES: [&str; 4] = ["_glow.png", ".glow.png", "_emissive.png", ".emissive.png"];
 
 /// First of each kind in path order, skipping macOS `._` forks. A `textures/` PNG wins.
 pub fn parts(names: &[&str]) -> Parts {
@@ -25,6 +28,13 @@ pub fn parts(names: &[&str]) -> Parts {
     let lower: Vec<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
     let first = |test: &dyn Fn(&str) -> bool| order.iter().copied().find(|&i| test(&lower[i]));
 
+    let colour =
+        |n: &str| n.ends_with(".png") && !n.ends_with(".idx.png") && glow_stem(n).is_none();
+    let texture = first(&|n| n.starts_with("textures/") && colour(n))
+        .or_else(|| first(&colour))
+        .or_else(|| first(&|n| n.starts_with("textures/") && n.ends_with(".png")))
+        .or_else(|| first(&|n| n.ends_with(".png")));
+
     Parts {
         geometry: first(&|n| n.ends_with(".geo.json") && !n.ends_with("player.geo.json")),
         animation: first(&|n| {
@@ -34,15 +44,63 @@ pub fn parts(names: &[&str]) -> Parts {
                 && !is_controller_file(n)
                 && file_name(n) != "pet.json"
         }),
-        texture: first(&|n| n.starts_with("textures/") && n.ends_with(".png"))
-            .or_else(|| first(&|n| n.ends_with(".png"))),
+        texture,
         sheet: first(&|n| n.ends_with(".sheet")),
+        glow: texture.and_then(|texture| cape_glow(&lower, &order, texture)),
         controllers: order
             .iter()
             .copied()
             .filter(|&i| is_controller_file(&lower[i]))
             .collect(),
     }
+}
+
+fn glow_stem(lower: &str) -> Option<&str> {
+    let file = file_name(lower);
+    GLOW_SUFFIXES
+        .iter()
+        .find_map(|suffix| file.strip_suffix(suffix))
+}
+
+fn stem(lower: &str) -> &str {
+    let file = file_name(lower);
+    file.rsplit_once('.').map_or(file, |(stem, _)| stem)
+}
+
+fn cape_glow(lower: &[String], order: &[usize], texture: usize) -> Option<usize> {
+    let glows = || {
+        order
+            .iter()
+            .copied()
+            .filter(move |&i| i != texture)
+            .filter_map(|i| Some((i, glow_stem(&lower[i])?)))
+    };
+    let named = stem(&lower[texture]);
+    glows()
+        .find(|(_, glow)| *glow == named)
+        .or_else(|| glows().find(|(_, glow)| order.iter().all(|&i| stem(&lower[i]) != *glow)))
+        .map(|(i, _)| i)
+}
+
+pub fn add_cape_glow(base: &mut [u8], glow: &[u8]) -> bool {
+    if glow.is_empty() || !glow.len().is_multiple_of(4) || !base.len().is_multiple_of(glow.len()) {
+        return false;
+    }
+    for frame in base.chunks_exact_mut(glow.len()) {
+        for (pixel, glow) in frame.chunks_exact_mut(4).zip(glow.chunks_exact(4)) {
+            if pixel[3] == 0 {
+                pixel.copy_from_slice(glow);
+                continue;
+            }
+            let alpha = u16::from(glow[3]);
+            for channel in 0..3 {
+                let added = u16::from(pixel[channel]) + u16::from(glow[channel]) * alpha / 255;
+                pixel[channel] = added.min(255) as u8;
+            }
+            pixel[3] = pixel[3].max(glow[3]);
+        }
+    }
+    true
 }
 
 fn is_controller_file(lower: &str) -> bool {
@@ -114,6 +172,68 @@ mod tests {
         assert_eq!(p.texture, Some(6), "textures/ wins");
         assert_eq!(p.sheet, Some(7));
         assert_eq!(parts(&["a.png", "b.png"][..]).texture, Some(0));
+    }
+
+    #[test]
+    fn glow_layers_are_not_the_texture() {
+        let p = parts(&["a_glow.png", "cape.png", "cape.sheet"]);
+        assert_eq!((p.texture, p.glow), (Some(1), Some(0)));
+        let p = parts(&[
+            "textures/aa.idx.png",
+            "textures/cape_glow.png",
+            "textures/cape.png",
+        ]);
+        assert_eq!((p.texture, p.glow), (Some(2), Some(1)));
+        let p = parts(&["halo_glow.png"]);
+        assert_eq!(
+            (p.texture, p.glow),
+            (Some(0), None),
+            "a lone glow-named png is the texture"
+        );
+    }
+
+    #[test]
+    fn capes_pick_the_glow_the_client_does() {
+        let glow = |names: &[&str]| parts(names).glow.map(|i| names[i].to_owned());
+        for name in [
+            "cape_glow.png",
+            "cape.glow.png",
+            "Cape_Emissive.png",
+            "cape.emissive.png",
+            "art_glow.png",
+        ] {
+            assert_eq!(glow(&["cape.png", name]).as_deref(), Some(name));
+        }
+        assert_eq!(
+            glow(&["cape.png", "zz_glow.png", "cape.emissive.png"]).as_deref(),
+            Some("cape.emissive.png")
+        );
+        assert_eq!(
+            glow(&["cape.png", "hat.png", "hat_glow.png"]),
+            None,
+            "another texture's glow"
+        );
+        assert_eq!(glow(&["cape.png", "__MACOSX/._cape_glow.png"]), None);
+        assert_eq!(glow(&["cape.png"]), None);
+    }
+
+    #[test]
+    fn glow_is_added_as_the_cape_layer_adds_it() {
+        let mut base = [100, 0, 250, 255, 9, 9, 9, 0];
+        assert!(add_cape_glow(
+            &mut base,
+            &[200, 50, 20, 128, 200, 50, 20, 128]
+        ));
+        assert_eq!(base, [200, 25, 255, 255, 200, 50, 20, 128]);
+
+        let mut sheet = [0, 0, 0, 255].repeat(3);
+        assert!(add_cape_glow(&mut sheet, &[0, 255, 0, 255]));
+        assert_eq!(sheet, [0, 255, 0, 255].repeat(3), "every frame glows");
+
+        let mut odd = [0; 12];
+        assert!(!add_cape_glow(&mut odd, &[0; 8]));
+        assert!(!add_cape_glow(&mut odd, &[]));
+        assert_eq!(odd, [0; 12]);
     }
 
     #[test]

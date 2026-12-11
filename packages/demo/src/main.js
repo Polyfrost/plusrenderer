@@ -72,16 +72,16 @@ try {
 
     // As in game, the elytra replaces the cape and wears its texture.
     let cape;
-    function setCape(still, sheet, name) {
-        cape = { still, sheet, name };
-        const load = control("elytra").checked ? renderer.loadElytra : renderer.loadCape;
-        load.call(renderer, CAPE, still, sheet, name);
+    function setCape(still, sheet, name, glow) {
+        cape = { still, sheet, name, glow };
+        if (control("elytra").checked) renderer.loadElytra(CAPE, still, sheet, name);
+        else renderer.loadCape(CAPE, still, sheet, name, glow);
         renderer.setElytraPose(CAPE, control("elytra-pose").value);
         renderer.setVisible(CAPE, control("cape").checked);
         control("cape-name").textContent = name;
     }
     control("cape").onchange = (e) => renderer.setVisible(CAPE, e.target.checked);
-    control("elytra").onchange = () => cape && setCape(cape.still, cape.sheet, cape.name);
+    control("elytra").onchange = () => cape && setCape(cape.still, cape.sheet, cape.name, cape.glow);
     control("elytra-pose").onchange = (e) => renderer.setElytraPose(CAPE, e.target.value);
 
     // Changing the body slot reloads, since binding happens at load.
@@ -132,7 +132,7 @@ try {
         try {
             const entries = await unpack(files);
             const label = entries.map((e) => e.path).join(", ");
-            const [geometry, animation, texture, sheet] =
+            const [geometry, animation, texture, sheet, glow] =
                 renderer.bundleParts(entries.map((e) => e.path)).map((i) => entries[i]);
 
             kind ??= geometry ? "bundle" : animation ? "emote" : sheet ? "cape" : undefined;
@@ -163,7 +163,12 @@ try {
             }
 
             control("cape").checked = true;
-            setCape(image, sheet && (await createImageBitmap(sheet.file)), sheet?.path ?? texture.path);
+            setCape(
+                image,
+                sheet && (await createImageBitmap(sheet.file)),
+                sheet?.path ?? texture.path,
+                glow && (await createImageBitmap(glow.file)),
+            );
         } catch (e) {
             showError(e);
         }
