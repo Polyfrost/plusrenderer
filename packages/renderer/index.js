@@ -57,6 +57,14 @@ function compile(gl, type, source) {
     return shader;
 }
 
+function rgba(image) {
+    const { width, height } = image;
+    if (ArrayBuffer.isView(image.data)) return { width, height, data: Uint8Array.from(image.data) };
+    const context = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true });
+    context.drawImage(image, 0, 0);
+    return { width, height, data: new Uint8Array(context.getImageData(0, 0, width, height).data.buffer) };
+}
+
 export class Renderer {
     static async create(canvas, wasmUrl = defaultWasmUrl) {
         const gl = canvas.getContext("webgl2", {
@@ -169,8 +177,8 @@ export class Renderer {
     }
 
     // Animates if `sheet` stacks frames of the still's size, and `sheetName` may set the pace.
-    loadCape(slot, still, sheet, sheetName = "") {
-        this.loadCapeModel(this.wasm.renderer_load_cape, slot, still, sheet, sheetName);
+    loadCape(slot, still, sheet, sheetName = "", glow = null) {
+        this.loadCapeModel(this.wasm.renderer_load_cape, slot, still, sheet, sheetName, glow);
     }
 
     // Vanilla's elytra, drawn with a cape texture or sheet as loadCape takes.
@@ -178,12 +186,24 @@ export class Renderer {
         this.loadCapeModel(this.wasm.renderer_load_elytra, slot, still, sheet, sheetName);
     }
 
-    loadCapeModel(load, slot, still, sheet, sheetName) {
+    loadCapeModel(load, slot, still, sheet, sheetName, glow = null) {
         const frames = this.withStrings([sheetName], (ptr, len) =>
             load(this.handle, slotOf(slot), still.width, still.height, sheet?.width ?? 0, sheet?.height ?? 0, ptr, len),
         );
         this.check(frames);
-        this.setTexture(slot, frames > 1 ? sheet : still);
+        const image = frames > 1 ? sheet : still;
+        const sized = glow && glow.width === still.width && glow.height === still.height;
+        this.setTexture(slot, sized ? this.withGlow(image, glow) : image);
+    }
+
+    withGlow(image, glow) {
+        const base = rgba(image);
+        const added = this.withBytes([base.data, rgba(glow).data], (basePtr, baseLen, glowPtr, glowLen) => {
+            if (this.wasm.cape_add_glow(basePtr, baseLen, glowPtr, glowLen) < 0) return false;
+            base.data.set(new Uint8Array(this.memory(), basePtr, baseLen));
+            return true;
+        });
+        return added ? base : image;
     }
 
     loadAnimation(slot, json) {
@@ -218,10 +238,10 @@ export class Renderer {
         ));
     }
 
-    // Indices into `paths` of [geometry, animation, texture, cape sheet], or -1.
-    bundleParts(paths) {
+    // Indices into `paths` of [geometry, animation, texture, cape sheet, cape glow], or -1.
+    bundleParts(paths, cape = false) {
         return this.withStrings([paths.join("\n")], (ptr, len) =>
-            [0, 1, 2, 3].map((kind) => this.wasm.bundle_part(ptr, len, kind)),
+            [0, 1, 2, 3, 4].map((kind) => this.wasm.bundle_part(ptr, len, cape ? kind | 0x100 : kind)),
         );
     }
 
@@ -347,7 +367,11 @@ export class Renderer {
         const gl = this.gl;
         this.textures[slot] ??= gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, this.textures[slot]);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        if (ArrayBuffer.isView(image.data)) {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, image.width, image.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, image.data);
+        } else {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        }
 
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
