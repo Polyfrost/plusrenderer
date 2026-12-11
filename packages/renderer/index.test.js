@@ -24,16 +24,27 @@ const wasmTest = wasm ? test : test.skip;
 
 function renderer() {
     const uploads = [];
+    const calls = [];
+    let bound;
     const gl = {
-        TEXTURE_2D: 1, RGBA: 2, UNSIGNED_BYTE: 3,
+        TEXTURE_2D: 1, RGBA: 2, UNSIGNED_BYTE: 3, TRIANGLES: 4, UNSIGNED_SHORT: 5, SRC_ALPHA: 6, ONE: 7,
+        ONE_MINUS_SRC_ALPHA: 8, ARRAY_BUFFER: 9, ELEMENT_ARRAY_BUFFER: 10, COLOR_BUFFER_BIT: 11, DYNAMIC_DRAW: 12,
         createTexture: () => ({}),
-        bindTexture() {},
+        deleteTexture: (texture) => calls.push(["delete", texture]),
+        bindTexture: (_, texture) => (bound = texture),
         texParameteri() {},
-        texImage2D: (...args) => uploads.push(args),
+        texImage2D: (...args) => uploads.push({ texture: bound, args }),
+        viewport() {}, clearColor() {}, clear() {}, bindVertexArray() {}, bindBuffer() {}, bufferData() {},
+        useProgram() {}, uniform2f() {},
+        uniform1i: (_, value) => calls.push(["glow", value]),
+        blendFunc: (...args) => calls.push(["blend", ...args]),
+        blendFuncSeparate: (...args) => calls.push(["blend", ...args]),
+        drawElements: () => calls.push(["draw", bound]),
     };
     const r = Object.create(Renderer.prototype);
-    Object.assign(r, { gl, wasm, handle: wasm.renderer_new(), textures: [] });
-    return { r, uploads };
+    const canvas = { clientWidth: 64, clientHeight: 64, width: 0, height: 0 };
+    Object.assign(r, { canvas, gl, wasm, handle: wasm.renderer_new(), textures: [], glows: [], attributes: {} });
+    return { r, uploads, calls };
 }
 
 const image = (width, height, pixel) => ({ width, height, data: Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) => pixel[i % 4]) });
@@ -46,24 +57,43 @@ wasmTest("bundleParts picks the cape's glow apart from its texture", () => {
     assert.deepEqual(r.bundleParts(["cape_glow.png", "cape.png", "metadata.json"], true), [-1, 2, 1, -1, 0]);
 });
 
-wasmTest("loadCape adds the glow to the still and every sheet frame", () => {
+wasmTest("loadCape keeps the glow its own texture, stacked down a sheet", () => {
     const { r, uploads } = renderer();
-    const black = [0, 0, 0, 255];
+    const still = image(64, 32, [0, 0, 0, 255]);
     const glow = image(64, 32, [40, 220, 90, 255]);
 
-    r.loadCape(0, image(64, 32, black), null, "", glow);
-    const still = uploads.at(-1).at(-1);
-    assert.equal(uploads.at(-1)[3], 64);
-    assert.deepEqual([...still.subarray(0, 4)], [40, 220, 90, 255]);
+    r.loadCape(0, still, null, "", glow);
+    assert.equal(uploads.at(-2).args.at(-1), still.data);
+    assert.equal(uploads.at(-1).args.at(-1), glow.data);
+    assert.equal(uploads.at(-1).texture, r.glows[0]);
 
-    r.loadCape(0, image(64, 32, black), image(64, 96, black), "cape.sheet", glow);
-    const sheet = uploads.at(-1).at(-1);
-    assert.equal(sheet.length, 64 * 96 * 4);
-    for (let i = 0; i < sheet.length; i += 4) assert.deepEqual([...sheet.subarray(i, i + 4)], [40, 220, 90, 255]);
+    const sheet = image(64, 96, [0, 0, 0, 255]);
+    r.loadCape(0, still, sheet, "cape.sheet", glow);
+    assert.equal(uploads.at(-2).args.at(-1), sheet.data);
+    const stacked = uploads.at(-1).args.at(-1);
+    assert.equal(stacked.length, sheet.data.length);
+    for (let i = 0; i < stacked.length; i += 4) assert.deepEqual([...stacked.subarray(i, i + 4)], [40, 220, 90, 255]);
 
-    const base = image(64, 32, black);
-    r.loadCape(0, base, null, "", image(32, 16, [255, 255, 255, 255]));
-    assert.equal(uploads.at(-1).at(-1), base.data, "a glow of another size is left off");
-    r.loadCape(0, base, null, "");
-    assert.equal(uploads.at(-1).at(-1), base.data);
+    r.loadCape(0, still, null, "", image(32, 16, [255, 255, 255, 255]));
+    assert.equal(r.glows[0], undefined, "a glow of another size is left off");
+    r.loadCape(0, still, null, "", glow);
+    r.loadElytra(0, still, null, "");
+    assert.equal(r.glows[0], undefined, "the elytra has no glow layer");
+});
+
+wasmTest("draw adds the glow unlit after the cape it covers", () => {
+    const { r, calls } = renderer();
+    r.loadPlayer(0, false);
+    r.setTexture(0, image(64, 64, [0, 0, 0, 255]));
+    r.loadCape(1, image(64, 32, [0, 0, 0, 255]), null, "", image(64, 32, [40, 220, 90, 255]));
+    r.setLightLevel(0);
+    calls.length = 0;
+    r.draw({ yaw: 180, pitch: 0, distance: 60, targetY: 16 }, 0);
+
+    const at = calls.findIndex(([kind, texture]) => kind === "draw" && texture === r.glows[1]);
+    assert.ok(at > 0, "the glow is drawn");
+    assert.deepEqual(calls[at - 1], ["blend", 6, 7, 7, 7]);
+    assert.deepEqual(calls[at - 2], ["glow", 1]);
+    assert.deepEqual(calls[at - 3], ["draw", r.textures[1]]);
+    assert.deepEqual(calls.slice(at + 1, at + 3), [["blend", 6, 8], ["glow", 0]]);
 });
