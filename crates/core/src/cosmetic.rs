@@ -4,7 +4,7 @@
 use crate::ir::{Bone, Cube, Model};
 
 /// The client's cosmetic steps in order. `anchor` overrides the slot's bone. `image_size` is the PNG's pixels.
-/// Returns the frame count: above 1, a vertical sheet of `texture_size` frames cycled every 4 ticks.
+/// Returns the frame count: above 1, a vertical sheet of `texture_size` frames cycled at 10 fps.
 pub fn prepare(
     model: &mut Model,
     slot: BodySlot,
