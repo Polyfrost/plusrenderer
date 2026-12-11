@@ -41,7 +41,9 @@ const image = (width, height, pixel) => ({ width, height, data: Uint8ClampedArra
 wasmTest("bundleParts picks the cape's glow apart from its texture", () => {
     const { r } = renderer();
     const paths = ["a_glow.png", "cape.png", "cape.sheet"];
-    assert.deepEqual(r.bundleParts(paths), [-1, -1, 1, 2, 0]);
+    assert.deepEqual(r.bundleParts(paths), [-1, -1, 0, 2, -1]);
+    assert.deepEqual(r.bundleParts(paths, true), [-1, -1, 1, 2, 0]);
+    assert.deepEqual(r.bundleParts(["cape_glow.png", "cape.png", "metadata.json"], true), [-1, 2, 1, -1, 0]);
 });
 
 wasmTest("loadCape adds the glow to the still and every sheet frame", () => {

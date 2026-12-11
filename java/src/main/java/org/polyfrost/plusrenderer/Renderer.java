@@ -27,7 +27,9 @@ public final class Renderer implements AutoCloseable {
     public static final int JAVA_MODEL_SPACE = 1;
 
     /** {@link #bundlePart} kinds. */
-    public static final int GEOMETRY = 0, ANIMATION = 1, TEXTURE = 2, SHEET = 3, CAPE_GLOW = 4;
+    public static final int GEOMETRY = 0, ANIMATION = 1, TEXTURE = 2, SHEET = 3, GLOW = 4;
+
+    public static final int CAPE = 0x100;
 
     /** {@link #setElytraPose} poses. Swimming keeps the standing wings. */
     public static final int ELYTRA_STANDING = 0, ELYTRA_CROUCHING = 1, ELYTRA_FLYING = 2;

@@ -239,9 +239,9 @@ export class Renderer {
     }
 
     // Indices into `paths` of [geometry, animation, texture, cape sheet, cape glow], or -1.
-    bundleParts(paths) {
+    bundleParts(paths, cape = false) {
         return this.withStrings([paths.join("\n")], (ptr, len) =>
-            [0, 1, 2, 3, 4].map((kind) => this.wasm.bundle_part(ptr, len, kind)),
+            [0, 1, 2, 3, 4].map((kind) => this.wasm.bundle_part(ptr, len, cape ? kind | 0x100 : kind)),
         );
     }
 

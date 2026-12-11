@@ -232,8 +232,13 @@ pub unsafe extern "C" fn renderer_set_elytra_pose(
 #[no_mangle]
 pub unsafe extern "C" fn bundle_part(ptr: *const u8, len: u32, kind: u32) -> i32 {
     let names: Vec<&str> = str_from(ptr, len).unwrap_or("").split('\n').collect();
-    let parts = bundle::parts(&names);
-    let pick = match kind {
+    const CAPE: u32 = 0x100;
+    let parts = if kind & CAPE != 0 {
+        bundle::cape_parts(&names)
+    } else {
+        bundle::parts(&names)
+    };
+    let pick = match kind & !CAPE {
         0 => parts.geometry,
         1 => parts.animation,
         2 => parts.texture,
@@ -1324,6 +1329,9 @@ mod tests {
             assert_eq!(bundle_part(names.as_ptr(), n(names), 2), 0);
             assert_eq!(bundle_part(names.as_ptr(), n(names), 3), -1);
             assert_eq!(bundle_part(names.as_ptr(), n(names), 4), -1);
+            let cape = "cape_glow.png\ncape.png\nmetadata.json";
+            assert_eq!(bundle_part(cape.as_ptr(), n(cape), 4), -1);
+            assert_eq!(bundle_part(cape.as_ptr(), n(cape), 0x104), 0);
             let (ptr, len) = (controllers.as_ptr(), n(controllers));
             assert_eq!(bundle_controllers(ptr, len, out.as_mut_ptr(), 4), 2);
             assert_eq!(out, [2, 1, u32::MAX, u32::MAX]);

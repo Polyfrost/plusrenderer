@@ -4,6 +4,7 @@ use crate::container::guarded_json;
 use crate::controller::{self, Controller};
 use crate::issues::Report;
 use crate::molang::{Interner, Rules};
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Parts {
@@ -16,24 +17,10 @@ pub struct Parts {
     pub controllers: Vec<usize>,
 }
 
-const GLOW_SUFFIXES: [&str; 4] = ["_glow.png", ".glow.png", "_emissive.png", ".emissive.png"];
-
 /// First of each kind in path order, skipping macOS `._` forks. A `textures/` PNG wins.
 pub fn parts(names: &[&str]) -> Parts {
-    let mut order: Vec<usize> = (0..names.len())
-        .filter(|&i| !file_name(names[i]).starts_with("._"))
-        .collect();
-    order.sort_by_key(|&i| names[i]);
-
-    let lower: Vec<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
+    let (order, lower) = in_order(names);
     let first = |test: &dyn Fn(&str) -> bool| order.iter().copied().find(|&i| test(&lower[i]));
-
-    let colour =
-        |n: &str| n.ends_with(".png") && !n.ends_with(".idx.png") && glow_stem(n).is_none();
-    let texture = first(&|n| n.starts_with("textures/") && colour(n))
-        .or_else(|| first(&colour))
-        .or_else(|| first(&|n| n.starts_with("textures/") && n.ends_with(".png")))
-        .or_else(|| first(&|n| n.ends_with(".png")));
 
     Parts {
         geometry: first(&|n| n.ends_with(".geo.json") && !n.ends_with("player.geo.json")),
@@ -44,9 +31,10 @@ pub fn parts(names: &[&str]) -> Parts {
                 && !is_controller_file(n)
                 && file_name(n) != "pet.json"
         }),
-        texture,
+        texture: first(&|n| n.starts_with("textures/") && n.ends_with(".png"))
+            .or_else(|| first(&|n| n.ends_with(".png"))),
         sheet: first(&|n| n.ends_with(".sheet")),
-        glow: texture.and_then(|texture| cape_glow(&lower, &order, texture)),
+        glow: None,
         controllers: order
             .iter()
             .copied()
@@ -55,31 +43,58 @@ pub fn parts(names: &[&str]) -> Parts {
     }
 }
 
-fn glow_stem(lower: &str) -> Option<&str> {
-    let file = file_name(lower);
-    GLOW_SUFFIXES
-        .iter()
-        .find_map(|suffix| file.strip_suffix(suffix))
-}
-
-fn stem(lower: &str) -> &str {
-    let file = file_name(lower);
-    file.rsplit_once('.').map_or(file, |(stem, _)| stem)
-}
-
-fn cape_glow(lower: &[String], order: &[usize], texture: usize) -> Option<usize> {
-    let glows = || {
-        order
+pub fn cape_parts(names: &[&str]) -> Parts {
+    let (order, lower) = in_order(names);
+    let glow_stem = |i: usize| {
+        let file = file_name(&lower[i]);
+        ["_glow.png", ".glow.png", "_emissive.png", ".emissive.png"]
             .iter()
-            .copied()
-            .filter(move |&i| i != texture)
-            .filter_map(|i| Some((i, glow_stem(&lower[i])?)))
+            .find_map(|suffix| file.strip_suffix(suffix))
     };
-    let named = stem(&lower[texture]);
-    glows()
-        .find(|(_, glow)| *glow == named)
-        .or_else(|| glows().find(|(_, glow)| order.iter().all(|&i| stem(&lower[i]) != *glow)))
-        .map(|(i, _)| i)
+    let stem = |i: usize| {
+        let file = file_name(&lower[i]);
+        file.rsplit_once('.').map_or(file, |(stem, _)| stem)
+    };
+    let pngs: Vec<usize> = order
+        .iter()
+        .copied()
+        .filter(|&i| {
+            lower[i].ends_with(".png") && !lower[i].ends_with(".idx.png") && glow_stem(i).is_none()
+        })
+        .collect();
+    let texture = pngs
+        .iter()
+        .copied()
+        .find(|&i| file_name(&lower[i]) == "cape.png")
+        .or(pngs.first().copied());
+    let glow = texture.and_then(|texture| {
+        let glows: Vec<(usize, &str)> = order
+            .iter()
+            .filter_map(|&i| Some((i, glow_stem(i)?)))
+            .collect();
+        let stems: HashSet<&str> = order.iter().map(|&i| stem(i)).collect();
+        glows
+            .iter()
+            .find(|(_, glow)| *glow == stem(texture))
+            .or_else(|| glows.iter().find(|(_, glow)| !stems.contains(glow)))
+            .map(|&(i, _)| i)
+    });
+    Parts {
+        texture,
+        glow,
+        ..parts(names)
+    }
+}
+
+fn in_order(names: &[&str]) -> (Vec<usize>, Vec<String>) {
+    let mut order: Vec<usize> = (0..names.len())
+        .filter(|&i| !file_name(names[i]).starts_with("._"))
+        .collect();
+    order.sort_by_key(|&i| names[i]);
+    (
+        order,
+        names.iter().map(|n| n.to_ascii_lowercase()).collect(),
+    )
 }
 
 pub fn add_cape_glow(base: &mut [u8], glow: &[u8]) -> bool {
@@ -175,26 +190,19 @@ mod tests {
     }
 
     #[test]
-    fn glow_layers_are_not_the_texture() {
-        let p = parts(&["a_glow.png", "cape.png", "cape.sheet"]);
-        assert_eq!((p.texture, p.glow), (Some(1), Some(0)));
-        let p = parts(&[
-            "textures/aa.idx.png",
-            "textures/cape_glow.png",
-            "textures/cape.png",
-        ]);
-        assert_eq!((p.texture, p.glow), (Some(2), Some(1)));
-        let p = parts(&["halo_glow.png"]);
-        assert_eq!(
-            (p.texture, p.glow),
-            (Some(0), None),
-            "a lone glow-named png is the texture"
-        );
+    fn parts_pick_no_glow() {
+        let p = parts(&["a_glow.png", "cape.png"]);
+        assert_eq!((p.texture, p.glow), (Some(0), None));
+        let p = parts(&["cape.png", "textures/skin.png"]);
+        assert_eq!(p.texture, Some(1), "a textures/ png still wins");
     }
 
     #[test]
-    fn capes_pick_the_glow_the_client_does() {
-        let glow = |names: &[&str]| parts(names).glow.map(|i| names[i].to_owned());
+    fn capes_pick_the_texture_and_glow_the_client_does() {
+        fn pick<'a>(names: &[&'a str]) -> (Option<&'a str>, Option<&'a str>) {
+            let p = cape_parts(names);
+            (p.texture.map(|i| names[i]), p.glow.map(|i| names[i]))
+        }
         for name in [
             "cape_glow.png",
             "cape.glow.png",
@@ -202,19 +210,40 @@ mod tests {
             "cape.emissive.png",
             "art_glow.png",
         ] {
-            assert_eq!(glow(&["cape.png", name]).as_deref(), Some(name));
+            assert_eq!(pick(&["cape.png", name]), (Some("cape.png"), Some(name)));
         }
         assert_eq!(
-            glow(&["cape.png", "zz_glow.png", "cape.emissive.png"]).as_deref(),
-            Some("cape.emissive.png")
+            pick(&[
+                "a.png",
+                "textures/Cape.png",
+                "zz_glow.png",
+                "cape.emissive.png"
+            ]),
+            (Some("textures/Cape.png"), Some("cape.emissive.png")),
+            "cape.png first, then its own glow"
         );
         assert_eq!(
-            glow(&["cape.png", "hat.png", "hat_glow.png"]),
-            None,
-            "another texture's glow"
+            pick(&["textures/aa.idx.png", "textures/b_glow.png", "z.png"]),
+            (Some("z.png"), Some("textures/b_glow.png")),
+            "no textures/ preference, helpers skipped"
         );
-        assert_eq!(glow(&["cape.png", "__MACOSX/._cape_glow.png"]), None);
-        assert_eq!(glow(&["cape.png"]), None);
+        assert_eq!(
+            pick(&["cape.png", "hat.png", "hat_glow.png"]).1,
+            None,
+            "another png's glow"
+        );
+        assert_eq!(
+            pick(&["cape.png", "art.sheet", "art_glow.png"]).1,
+            None,
+            "any file's stem counts"
+        );
+        assert_eq!(pick(&["cape.png", "__MACOSX/._cape_glow.png"]).1, None);
+        assert_eq!(pick(&["halo_glow.png"]), (None, None));
+        let p = cape_parts(&["cape_glow.png", "cape.png", "metadata.json", "cape.sheet"]);
+        assert_eq!(
+            (p.texture, p.glow, p.animation, p.sheet),
+            (Some(1), Some(0), Some(2), Some(3))
+        );
     }
 
     #[test]

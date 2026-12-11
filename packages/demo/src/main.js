@@ -132,8 +132,8 @@ try {
         try {
             const entries = await unpack(files);
             const label = entries.map((e) => e.path).join(", ");
-            const [geometry, animation, texture, sheet, glow] =
-                renderer.bundleParts(entries.map((e) => e.path)).map((i) => entries[i]);
+            const pick = (cape) => renderer.bundleParts(entries.map((e) => e.path), cape).map((i) => entries[i]);
+            const [geometry, animation, texture, sheet] = pick(false);
 
             kind ??= geometry ? "bundle" : animation ? "emote" : sheet ? "cape" : undefined;
 
@@ -162,12 +162,14 @@ try {
                 return renderer.setTexture(PLAYER, image);
             }
 
+            const [, , capeTexture, , glow] = pick(true);
+            if (!capeTexture) throw new Error(`${label}: no cape image (.png)`);
             control("cape").checked = true;
             setCape(
-                image,
+                capeTexture === texture ? image : await createImageBitmap(capeTexture.file),
                 sheet && (await createImageBitmap(sheet.file)),
-                sheet?.path ?? texture.path,
-                glow && (await createImageBitmap(glow.file)),
+                sheet?.path ?? capeTexture.path,
+                glow && (await createImageBitmap(glow.file).catch(() => null)),
             );
         } catch (e) {
             showError(e);
