@@ -55,8 +55,8 @@ use crate::wearer::{
 };
 use crate::Model;
 
-/// As the in-game client: a cosmetic's sheet advances every 4 ticks.
-const COSMETIC_FRAME_SECONDS: f32 = 0.2;
+/// A cosmetic's sheet plays at 10 fps, as a cape's does unless its name sets a rate.
+const COSMETIC_FRAME_SECONDS: f32 = 0.1;
 const ANIMATION_FILE: &str = "animation.json";
 
 pub const PREVIEW_WEARER: u64 = u64::MAX;
