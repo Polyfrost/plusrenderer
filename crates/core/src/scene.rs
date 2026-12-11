@@ -724,10 +724,10 @@ impl Slot {
         if let Some(props) = props.as_mut() {
             props.pose.reset();
         }
-        let first_frame = pass.first_frame();
-        let emote_asset = asset
-            .as_deref()
-            .filter(|a| a.kind == Kind::Emote && emote_at.is_some());
+        let is_emote = asset.as_deref().is_some_and(|a| a.kind == Kind::Emote);
+        let first_frame = pass.first_frame() && !is_emote;
+        let tick = pass.hold.filter(|_| !first_frame);
+        let emote_asset = asset.as_deref().filter(|_| is_emote && emote_at.is_some());
         emote.live = false;
         emote.weight = 0.0;
         emote.status = 0;
@@ -894,12 +894,12 @@ impl Slot {
         }
         let holds = !animations.is_empty() || pose.0.len() + prop_bones == 0;
         let role_known = role_start.is_none() || known_delay.is_some();
-        if pass.hold.is_some()
+        if tick.is_some()
             && !driven
             && !seeding
             && holds
             && role_known
-            && *held == pass.hold
+            && *held == tick
             && sized
         {
             let props = props
@@ -1089,7 +1089,7 @@ impl Slot {
                     *at = now;
                 }
                 hold_pose(
-                    pass,
+                    tick,
                     held,
                     (held_map, held_pose),
                     pose,
@@ -1260,7 +1260,7 @@ impl Slot {
             *active = true;
             if !seeding {
                 hold_pose(
-                    pass,
+                    tick,
                     held,
                     (held_map, held_pose),
                     pose,
@@ -1427,16 +1427,16 @@ impl Slot {
 }
 
 fn hold_pose(
-    pass: &WearerPass<'_>,
+    tick: Option<i64>,
     held: &mut Option<i64>,
     (map, held_pose): (&[u32], &mut [[f32; 3]]),
     pose: &Pose,
     props: Option<&Props>,
     keep: bool,
 ) {
-    *held = pass.hold;
+    *held = tick;
     let props = props.map_or(&[][..], |p| p.pose.0.as_slice());
-    if (pass.hold.is_some() || keep) && held_pose.len() == map.len() {
+    if (tick.is_some() || keep) && held_pose.len() == map.len() {
         hold_channels(map, &pose.0, props, held_pose);
     }
 }
@@ -2489,10 +2489,7 @@ impl Scene {
             events: input.events,
             detail: input.detail,
             features,
-            hold: match features.animation {
-                AnimationRate::FirstFrame => None,
-                _ => hold_tick(seed, input.detail, self.clock),
-            },
+            hold: hold_tick(seed, input.detail, self.clock),
             queries: &self.queries,
             variable_names: &self.variable_names,
             variables: input.variables,
@@ -4911,6 +4908,33 @@ mod tests {
         assert_eq!([variable(&mut scene, 1, "rises"), variable(&mut late, 1, "rises")], [1.0, 0.0], "keys fire once");
         let release = one(&mut scene, 15.5, idle(1));
         assert!(near(release.weight(), 1.0) && release.status == EMOTE_POSING | EMOTE_STOPPING);
+    }
+
+    #[test]
+    fn emotes_play_through_with_motion_off() {
+        let rise = r#"{"animations":{"animation.emote.rise":{"animation_length":1.0,
+            "bones":{"rightArm":{"rotation":{"0":[0,0,0],"1.0":[-90,0,0]}}}}}}"#;
+        let mut full = emote_scene(Arc::new(emote_asset(rise)));
+        let mut off = emote_scene(Arc::new(emote_asset(rise)));
+        off.set_motion(Motion::Off);
+        for age in [0.0f32, 0.3, 0.6, 0.9, 1.07, 1.2] {
+            let clock = 20.0 + f64::from(age);
+            let (a, b) = (one(&mut full, clock, standing(1, age)), one(&mut off, clock, standing(1, age)));
+            assert_eq!((b.deltas, b.status), (a.deltas, a.status), "at {age}");
+        }
+        let mid = one(&mut off, 30.5, standing(1, 0.5));
+        assert!(near(mid.deltas[ARM][3], (-45f32).to_radians()), "the clip moves");
+        assert!(off.is_animating(), "a playing emote keeps redrawing");
+
+        let far = |age| Wearer { detail: Detail::Minimal, ..standing(2, age) };
+        let mut full = emote_scene(Arc::new(emote_asset(rise)));
+        for scene in [&mut full, &mut off] {
+            one(scene, 40.0, far(0.0));
+        }
+        for age in [0.3f32, 0.31, 0.6, 0.61, 0.9] {
+            let clock = 40.0 + f64::from(age);
+            assert_eq!(one(&mut off, clock, far(age)).deltas, one(&mut full, clock, far(age)).deltas, "far {age}");
+        }
     }
 
     type RuleCase = (&'static [&'static str], u32, fn(&mut EmoteRules));
