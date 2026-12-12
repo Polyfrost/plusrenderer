@@ -97,27 +97,6 @@ fn in_order(names: &[&str]) -> (Vec<usize>, Vec<String>) {
     )
 }
 
-pub fn add_cape_glow(base: &mut [u8], glow: &[u8]) -> bool {
-    if glow.is_empty() || !glow.len().is_multiple_of(4) || !base.len().is_multiple_of(glow.len()) {
-        return false;
-    }
-    for frame in base.chunks_exact_mut(glow.len()) {
-        for (pixel, glow) in frame.chunks_exact_mut(4).zip(glow.chunks_exact(4)) {
-            if pixel[3] == 0 {
-                pixel.copy_from_slice(glow);
-                continue;
-            }
-            let alpha = u16::from(glow[3]);
-            for channel in 0..3 {
-                let added = u16::from(pixel[channel]) + u16::from(glow[channel]) * alpha / 255;
-                pixel[channel] = added.min(255) as u8;
-            }
-            pixel[3] = pixel[3].max(glow[3]);
-        }
-    }
-    true
-}
-
 fn is_controller_file(lower: &str) -> bool {
     lower.ends_with(".animation_controllers.json")
         || (lower.ends_with(".json") && lower.rsplit('/').nth(1) == Some("animation_controllers"))
@@ -244,25 +223,6 @@ mod tests {
             (p.texture, p.glow, p.animation, p.sheet),
             (Some(1), Some(0), Some(2), Some(3))
         );
-    }
-
-    #[test]
-    fn glow_is_added_as_the_cape_layer_adds_it() {
-        let mut base = [100, 0, 250, 255, 9, 9, 9, 0];
-        assert!(add_cape_glow(
-            &mut base,
-            &[200, 50, 20, 128, 200, 50, 20, 128]
-        ));
-        assert_eq!(base, [200, 25, 255, 255, 200, 50, 20, 128]);
-
-        let mut sheet = [0, 0, 0, 255].repeat(3);
-        assert!(add_cape_glow(&mut sheet, &[0, 255, 0, 255]));
-        assert_eq!(sheet, [0, 255, 0, 255].repeat(3), "every frame glows");
-
-        let mut odd = [0; 12];
-        assert!(!add_cape_glow(&mut odd, &[0; 8]));
-        assert!(!add_cape_glow(&mut odd, &[]));
-        assert_eq!(odd, [0; 12]);
     }
 
     #[test]

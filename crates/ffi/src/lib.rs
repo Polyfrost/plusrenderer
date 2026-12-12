@@ -249,26 +249,6 @@ pub unsafe extern "C" fn bundle_part(ptr: *const u8, len: u32, kind: u32) -> i32
     pick.map_or(-1, |i| i as i32)
 }
 
-#[allow(clippy::missing_safety_doc)]
-#[no_mangle]
-pub unsafe extern "C" fn cape_add_glow(
-    base_ptr: *mut u8,
-    base_len: u32,
-    glow_ptr: *const u8,
-    glow_len: u32,
-) -> i32 {
-    if base_ptr.is_null() || glow_ptr.is_null() {
-        return -1;
-    }
-    let base = std::slice::from_raw_parts_mut(base_ptr, base_len as usize);
-    let glow = std::slice::from_raw_parts(glow_ptr, glow_len as usize);
-    if bundle::add_cape_glow(base, glow) {
-        0
-    } else {
-        -1
-    }
-}
-
 /// Returns 0, or -1 on error.
 /// # Safety
 /// `ptr`/`len` must describe UTF-8 bytes that stay valid for this call.

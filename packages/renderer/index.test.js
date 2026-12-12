@@ -12,7 +12,7 @@ function loadWasm() {
     for (const path of [process.env.PLUSRENDERER_WASM, join(here, "plusrenderer.wasm"), join(root, "target", "wasm32-unknown-unknown", "wasm", "plusrenderer_ffi.wasm")]) {
         if (!path || !existsSync(path)) continue;
         const module = new WebAssembly.Module(readFileSync(path));
-        if (WebAssembly.Module.exports(module).some((entry) => entry.name === "cape_add_glow")) {
+        if (WebAssembly.Module.exports(module).some((entry) => entry.name === "bundle_part")) {
             return new WebAssembly.Instance(module, {}).exports;
         }
     }
