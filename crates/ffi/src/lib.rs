@@ -226,18 +226,25 @@ pub unsafe extern "C" fn renderer_set_elytra_pose(
     r.scene.set_elytra_pose(slot, pose);
 }
 
-/// Index into newline-joined `names` by `kind`: 0 geometry, 1 animation, 2 texture, 3 sheet, or -1.
+/// Index into newline-joined `names` by `kind`: 0 geometry, 1 animation, 2 texture, 3 sheet, 4 glow, or -1.
 /// # Safety
 /// `ptr`/`len` must describe UTF-8 bytes valid for this call.
 #[no_mangle]
 pub unsafe extern "C" fn bundle_part(ptr: *const u8, len: u32, kind: u32) -> i32 {
     let names: Vec<&str> = str_from(ptr, len).unwrap_or("").split('\n').collect();
-    let parts = bundle::parts(&names);
-    let pick = match kind {
+    const CAPE: u32 = 0x100;
+    let parts = if kind & CAPE != 0 {
+        bundle::cape_parts(&names)
+    } else {
+        bundle::parts(&names)
+    };
+    let pick = match kind & !CAPE {
         0 => parts.geometry,
         1 => parts.animation,
         2 => parts.texture,
-        _ => parts.sheet,
+        3 => parts.sheet,
+        4 => parts.glow,
+        _ => None,
     };
     pick.map_or(-1, |i| i as i32)
 }
@@ -444,6 +451,17 @@ pub unsafe extern "C" fn renderer_stop(r: *mut Renderer, slot: u32) {
 pub unsafe extern "C" fn renderer_set_visible(r: *mut Renderer, slot: u32, visible: u32) {
     if let Some(slot) = slot_in(&mut *r, slot) {
         (*r).scene.set_visible(slot, visible != 0);
+    }
+}
+
+/// Tells the scene the host holds a glow image for the slot, so `renderer_runs` repeats the slot's
+/// polygons as glow runs (texture has bit 31 set). A load or clear resets it.
+/// # Safety
+/// `r` must come from `renderer_new`.
+#[no_mangle]
+pub unsafe extern "C" fn renderer_set_glow(r: *mut Renderer, slot: u32, on: u32) {
+    if let Some(slot) = slot_in(&mut *r, slot) {
+        (*r).scene.set_glow(slot, on != 0);
     }
 }
 
@@ -1268,10 +1286,11 @@ mod tests {
                     &|| renderer_load_cape(r, slot, 64, 32, 0, 0, NONE.as_ptr(), 0),
                     &|| renderer_load_elytra(r, slot, 64, 32, 0, 0, NONE.as_ptr(), 0),
                 ];
-                let quiet: [&dyn Fn(); 7] = [
+                let quiet: [&dyn Fn(); 8] = [
                     &|| renderer_load_player(r, slot, 0), &|| renderer_play(r, slot, 0.0), &|| renderer_stop(r, slot),
                     &|| renderer_set_visible(r, slot, 0), &|| renderer_set_scale(r, slot, 2.0),
                     &|| renderer_set_elytra_pose(r, slot, 2, 0.5), &|| renderer_clear(r, slot),
+                    &|| renderer_set_glow(r, slot, 1),
                 ];
                 for load in loads {
                     (*r).error.clear();
@@ -1301,6 +1320,10 @@ mod tests {
             assert_eq!(bundle_part(names.as_ptr(), n(names), 0), 1);
             assert_eq!(bundle_part(names.as_ptr(), n(names), 2), 0);
             assert_eq!(bundle_part(names.as_ptr(), n(names), 3), -1);
+            assert_eq!(bundle_part(names.as_ptr(), n(names), 4), -1);
+            let cape = "cape_glow.png\ncape.png\nmetadata.json";
+            assert_eq!(bundle_part(cape.as_ptr(), n(cape), 4), -1);
+            assert_eq!(bundle_part(cape.as_ptr(), n(cape), 0x104), 0);
             let (ptr, len) = (controllers.as_ptr(), n(controllers));
             assert_eq!(bundle_controllers(ptr, len, out.as_mut_ptr(), 4), 2);
             assert_eq!(out, [2, 1, u32::MAX, u32::MAX]);

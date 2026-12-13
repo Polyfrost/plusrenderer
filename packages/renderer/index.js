@@ -20,12 +20,15 @@ precision mediump float;
 in vec2 v_uv;
 in vec3 v_shade;
 uniform sampler2D u_texture;
+uniform bool u_glow;
 out vec4 fragColor;
 void main() {
     vec4 texel = texture(u_texture, v_uv);
     if (texel.a == 0.0) discard;
-    fragColor = vec4(texel.rgb * v_shade, texel.a);
+    fragColor = u_glow ? texel : vec4(texel.rgb * v_shade, texel.a);
 }`;
+
+const GLOW = 0x80000000;
 
 export const defaultWasmUrl = new URL("./plusrenderer.wasm", import.meta.url);
 
@@ -78,6 +81,7 @@ export class Renderer {
         this.wasm = wasm;
         this.handle = wasm.renderer_new();
         this.textures = [];
+        this.glows = [];
         // Skips frames that would match the last one. Every state change sets `dirty`.
         this.dirty = true;
         this.animating = true;
@@ -93,6 +97,7 @@ export class Renderer {
         }
         this.program = program;
         this.viewport = gl.getUniformLocation(program, "u_viewport");
+        this.glowing = gl.getUniformLocation(program, "u_glow");
 
         this.vao = gl.createVertexArray();
         gl.bindVertexArray(this.vao);
@@ -155,6 +160,7 @@ export class Renderer {
     loadPlayer(slot, slim) {
         this.dirty = true;
         this.wasm.renderer_load_player(this.handle, slotOf(slot), slim ? 1 : 0);
+        this.setGlow(slot, null);
     }
 
     loadCosmetic(slot, json, bodySlot, image, anchor = "") {
@@ -166,11 +172,12 @@ export class Renderer {
             ),
         ));
         this.setTexture(slot, image);
+        this.setGlow(slot, null);
     }
 
     // Animates if `sheet` stacks frames of the still's size, and `sheetName` may set the pace.
-    loadCape(slot, still, sheet, sheetName = "") {
-        this.loadCapeModel(this.wasm.renderer_load_cape, slot, still, sheet, sheetName);
+    loadCape(slot, still, sheet, sheetName = "", glow = null) {
+        this.loadCapeModel(this.wasm.renderer_load_cape, slot, still, sheet, sheetName, glow);
     }
 
     // Vanilla's elytra, drawn with a cape texture or sheet as loadCape takes.
@@ -178,12 +185,26 @@ export class Renderer {
         this.loadCapeModel(this.wasm.renderer_load_elytra, slot, still, sheet, sheetName);
     }
 
-    loadCapeModel(load, slot, still, sheet, sheetName) {
+    loadCapeModel(load, slot, still, sheet, sheetName, glow = null) {
         const frames = this.withStrings([sheetName], (ptr, len) =>
             load(this.handle, slotOf(slot), still.width, still.height, sheet?.width ?? 0, sheet?.height ?? 0, ptr, len),
         );
         this.check(frames);
         this.setTexture(slot, frames > 1 ? sheet : still);
+        const sized = glow && glow.width === still.width && glow.height === still.height;
+        this.setGlow(slot, sized ? glow : null);
+    }
+
+    setGlow(slot, image) {
+        this.dirty = true;
+        this.wasm.renderer_set_glow(this.handle, slotOf(slot), image ? 1 : 0);
+        if (!image) {
+            if (this.glows[slot]) this.gl.deleteTexture(this.glows[slot]);
+            this.glows[slot] = undefined;
+            return;
+        }
+        this.glows[slot] ??= this.gl.createTexture();
+        this.upload2d(this.glows[slot], image);
     }
 
     loadAnimation(slot, json) {
@@ -218,10 +239,10 @@ export class Renderer {
         ));
     }
 
-    // Indices into `paths` of [geometry, animation, texture, cape sheet], or -1.
-    bundleParts(paths) {
+    // Indices into `paths` of [geometry, animation, texture, cape sheet, cape glow], or -1.
+    bundleParts(paths, cape = false) {
         return this.withStrings([paths.join("\n")], (ptr, len) =>
-            [0, 1, 2, 3].map((kind) => this.wasm.bundle_part(ptr, len, kind)),
+            [0, 1, 2, 3, 4].map((kind) => this.wasm.bundle_part(ptr, len, cape ? kind | 0x100 : kind)),
         );
     }
 
@@ -301,6 +322,7 @@ export class Renderer {
         this.wasm.renderer_clear(this.handle, slotOf(slot));
         if (this.textures[slot]) this.gl.deleteTexture(this.textures[slot]);
         this.textures[slot] = undefined;
+        this.setGlow(slot, null);
     }
 
     // Light level 0..15. Glowing bones stay lit.
@@ -346,7 +368,12 @@ export class Renderer {
         this.dirty = true;
         const gl = this.gl;
         this.textures[slot] ??= gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, this.textures[slot]);
+        this.upload2d(this.textures[slot], image);
+    }
+
+    upload2d(texture, image) {
+        const gl = this.gl;
+        gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
 
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -412,14 +439,25 @@ export class Renderer {
 
         gl.useProgram(this.program);
         gl.uniform2f(this.viewport, width, height);
+        gl.uniform1i(this.glowing, 0);
         let triangles = 0;
         let draws = 0;
 
         for (let i = 0; i < runs.length; i += 3) {
-            const texture = this.textures[runs[i]];
+            const glowing = runs[i] >= GLOW;
+            const slot = glowing ? runs[i] - GLOW : runs[i];
+            const texture = (glowing ? this.glows : this.textures)[slot];
             if (!texture) continue;
             gl.bindTexture(gl.TEXTURE_2D, texture);
+            if (glowing) {
+                gl.uniform1i(this.glowing, 1);
+                gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
+            }
             gl.drawElements(gl.TRIANGLES, runs[i + 2], gl.UNSIGNED_SHORT, runs[i + 1] * 2);
+            if (glowing) {
+                gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                gl.uniform1i(this.glowing, 0);
+            }
             triangles += runs[i + 2] / 3;
             draws += 1;
         }

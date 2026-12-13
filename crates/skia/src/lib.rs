@@ -1,7 +1,7 @@
 //! Skia backend: draws a `Scene::build` frame onto any Skia canvas (a Freya `canvas`, a GPU or raster surface).
 //! No depth test: the core's back-to-front order is exact.
 
-use plusrenderer::build::Buffers;
+use plusrenderer::build::{Buffers, GLOW};
 pub use skia_safe as skia;
 use skia_safe::{
     vertices::VertexMode, BlendMode, Canvas, Color, FilterMode, Image, Matrix, MipmapMode, Paint,
@@ -13,12 +13,27 @@ const MIN_UV_AREA: f32 = 1e-12;
 
 /// `textures[slot]` is that slot's image. Runs without one are skipped.
 pub fn draw(canvas: &Canvas, buffers: &Buffers, textures: &[Option<Image>]) {
+    draw_with_glow(canvas, buffers, textures, &[]);
+}
+
+/// As `draw`, and `glows[slot]` is that slot's glow image, sized like the still even for a sheet,
+/// drawn additively and unlit over its polygons wherever the scene marked them with
+/// `Scene::set_glow`. `Plus` adds the glow's alpha too, so draw onto an opaque backdrop: on a
+/// clear one, glow texels over a cape's clear texels fill those pixels in.
+pub fn draw_with_glow(
+    canvas: &Canvas,
+    buffers: &Buffers,
+    textures: &[Option<Image>],
+    glows: &[Option<Image>],
+) {
     let sampling = SamplingOptions::new(FilterMode::Nearest, MipmapMode::None);
     let (mut points, mut texs, mut colors, mut indices) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
     for run in &buffers.runs {
-        let Some(Some(image)) = textures.get(run.texture as usize) else {
+        let glowing = run.texture & GLOW != 0;
+        let images = if glowing { glows } else { textures };
+        let Some(Some(image)) = images.get((run.texture & !GLOW) as usize) else {
             continue;
         };
         // UVs are 0..1. Scale the shader so they index the whole image.
@@ -70,6 +85,9 @@ pub fn draw(canvas: &Canvas, buffers: &Buffers, textures: &[Option<Image>]) {
             );
             let mut paint = Paint::default();
             paint.set_shader(shader);
+            if glowing {
+                paint.set_blend_mode(BlendMode::Plus);
+            }
             // Texel times the baked light, as the WebGL shader does.
             canvas.draw_vertices(&vertices, BlendMode::Modulate, &paint);
         }
@@ -160,5 +178,31 @@ mod tests {
             mapped += 1;
         }
         assert!(mapped > 20, "most faces take the exact path, got {mapped}");
+    }
+
+    #[test]
+    fn a_glow_image_adds_light_over_its_slot() {
+        let fill = |color: Color| {
+            let mut surface = surfaces::raster_n32_premul((64, 32)).unwrap();
+            surface.canvas().clear(color);
+            surface.image_snapshot()
+        };
+        let mut scene = Scene::default();
+        scene.load_cape(0, 1, 0.1);
+        scene.pose(0.0);
+        let camera = Camera::orbit(180.0, 0.0, 50.0, [0.0, 16.0, 0.0]);
+        let green = |scene: &mut Scene| {
+            let buffers = scene.build(&camera, [64.0, 64.0]);
+            let mut surface = surfaces::raster_n32_premul((64, 64)).unwrap();
+            let base = [Some(fill(Color::BLACK))];
+            draw_with_glow(surface.canvas(), buffers, &base, &[Some(fill(Color::GREEN))]);
+            let mut pixel = [0u8; 4];
+            let info = ImageInfo::new_n32_premul((1, 1), None);
+            assert!(surface.read_pixels(&info, &mut pixel, 4, (32, 32)));
+            pixel[1]
+        };
+        assert_eq!(green(&mut scene), 0);
+        scene.set_glow(0, true);
+        assert_eq!(green(&mut scene), 255);
     }
 }
