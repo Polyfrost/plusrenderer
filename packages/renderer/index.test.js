@@ -28,7 +28,7 @@ function renderer() {
     let bound;
     const gl = {
         TEXTURE_2D: 1, RGBA: 2, UNSIGNED_BYTE: 3, TRIANGLES: 4, UNSIGNED_SHORT: 5, SRC_ALPHA: 6, ONE: 7,
-        ONE_MINUS_SRC_ALPHA: 8, ARRAY_BUFFER: 9, ELEMENT_ARRAY_BUFFER: 10, COLOR_BUFFER_BIT: 11, DYNAMIC_DRAW: 12,
+        ONE_MINUS_SRC_ALPHA: 8, ZERO: 13, ARRAY_BUFFER: 9, ELEMENT_ARRAY_BUFFER: 10, COLOR_BUFFER_BIT: 11, DYNAMIC_DRAW: 12,
         createTexture: () => ({}),
         deleteTexture: (texture) => calls.push(["delete", texture]),
         bindTexture: (_, texture) => (bound = texture),
@@ -57,22 +57,20 @@ wasmTest("bundleParts picks the cape's glow apart from its texture", () => {
     assert.deepEqual(r.bundleParts(["cape_glow.png", "cape.png", "metadata.json"], true), [-1, 2, 1, -1, 0]);
 });
 
-wasmTest("loadCape keeps the glow its own texture, stacked down a sheet", () => {
+wasmTest("loadCape keeps the still-sized glow its own texture", () => {
     const { r, uploads } = renderer();
     const still = image(64, 32, [0, 0, 0, 255]);
     const glow = image(64, 32, [40, 220, 90, 255]);
 
     r.loadCape(0, still, null, "", glow);
-    assert.equal(uploads.at(-2).args.at(-1), still.data);
-    assert.equal(uploads.at(-1).args.at(-1), glow.data);
+    assert.equal(uploads.at(-2).args.at(-1), still);
+    assert.equal(uploads.at(-1).args.at(-1), glow);
     assert.equal(uploads.at(-1).texture, r.glows[0]);
 
     const sheet = image(64, 96, [0, 0, 0, 255]);
     r.loadCape(0, still, sheet, "cape.sheet", glow);
-    assert.equal(uploads.at(-2).args.at(-1), sheet.data);
-    const stacked = uploads.at(-1).args.at(-1);
-    assert.equal(stacked.length, sheet.data.length);
-    for (let i = 0; i < stacked.length; i += 4) assert.deepEqual([...stacked.subarray(i, i + 4)], [40, 220, 90, 255]);
+    assert.equal(uploads.at(-2).args.at(-1), sheet);
+    assert.equal(uploads.at(-1).args.at(-1), glow, "the core maps a sheet's frames back onto the still");
 
     r.loadCape(0, still, null, "", image(32, 16, [255, 255, 255, 255]));
     assert.equal(r.glows[0], undefined, "a glow of another size is left off");
@@ -92,7 +90,7 @@ wasmTest("draw adds the glow unlit after the cape it covers", () => {
 
     const at = calls.findIndex(([kind, texture]) => kind === "draw" && texture === r.glows[1]);
     assert.ok(at > 0, "the glow is drawn");
-    assert.deepEqual(calls[at - 1], ["blend", 6, 7, 7, 7]);
+    assert.deepEqual(calls[at - 1], ["blend", 6, 7, 13, 7]);
     assert.deepEqual(calls[at - 2], ["glow", 1]);
     assert.deepEqual(calls[at - 3], ["draw", r.textures[1]]);
     assert.deepEqual(calls.slice(at + 1, at + 3), [["blend", 6, 8], ["glow", 0]]);

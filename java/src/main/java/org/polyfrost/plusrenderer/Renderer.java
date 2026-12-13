@@ -31,6 +31,9 @@ public final class Renderer implements AutoCloseable {
 
     public static final int CAPE = 0x100;
 
+    /** Set on a run's texture for a glow pass over the slot {@code texture & ~GLOW_RUN}. */
+    public static final int GLOW_RUN = 1 << 31;
+
     /** {@link #setElytraPose} poses. Swimming keeps the standing wings. */
     public static final int ELYTRA_STANDING = 0, ELYTRA_CROUCHING = 1, ELYTRA_FLYING = 2;
 
@@ -188,6 +191,15 @@ public final class Renderer implements AutoCloseable {
 
     public synchronized void setVisible(int slot, boolean visible) {
         nSetVisible(handle(), slot(slot), visible);
+    }
+
+    /**
+     * Tells the scene you hold a glow image for the slot, sized like the cape's still even for a sheet,
+     * so {@link #runs()} repeats its polygons as {@link #GLOW_RUN} runs: draw them additive and unlit
+     * with the glow image. A load or clear resets it.
+     */
+    public synchronized void setGlow(int slot, boolean on) {
+        nSetGlow(handle(), slot(slot), on);
     }
 
     /** Scales the slot's model about the bone it hangs from. */
@@ -674,6 +686,7 @@ public final class Renderer implements AutoCloseable {
     private static native void nPlay(long r, int slot, double at);
     private static native void nStop(long r, int slot);
     private static native void nSetElytraPose(long r, int slot, int pose, float fall);
+    private static native void nSetGlow(long r, int slot, boolean on);
     private static native void nSetVisible(long r, int slot, boolean visible);
     private static native void nSetScale(long r, int slot, float scale);
     private static native void nClear(long r, int slot);

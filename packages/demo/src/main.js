@@ -157,16 +157,15 @@ try {
             }
 
             if (!texture) throw new Error(`${label}: no image (.png)`);
-            const image = await createImageBitmap(texture.file);
-            if (kind === "skin" || (!kind && image.width === image.height)) {
-                return renderer.setTexture(PLAYER, image);
+            const [, , capeTexture = texture, , glow] = pick(true);
+            if (kind !== "cape") {
+                const image = await createImageBitmap(capeTexture.file);
+                if (kind === "skin" || image.width === image.height) return renderer.setTexture(PLAYER, image);
             }
 
-            const [, , capeTexture, , glow] = pick(true);
-            if (!capeTexture) throw new Error(`${label}: no cape image (.png)`);
             control("cape").checked = true;
             setCape(
-                capeTexture === texture ? image : await createImageBitmap(capeTexture.file),
+                await createImageBitmap(capeTexture.file),
                 sheet && (await createImageBitmap(sheet.file)),
                 sheet?.path ?? capeTexture.path,
                 glow && (await createImageBitmap(glow.file).catch(() => null)),

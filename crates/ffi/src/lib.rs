@@ -454,6 +454,17 @@ pub unsafe extern "C" fn renderer_set_visible(r: *mut Renderer, slot: u32, visib
     }
 }
 
+/// Tells the scene the host holds a glow image for the slot, so `renderer_runs` repeats the slot's
+/// polygons as glow runs (texture has bit 31 set). A load or clear resets it.
+/// # Safety
+/// `r` must come from `renderer_new`.
+#[no_mangle]
+pub unsafe extern "C" fn renderer_set_glow(r: *mut Renderer, slot: u32, on: u32) {
+    if let Some(slot) = slot_in(&mut *r, slot) {
+        (*r).scene.set_glow(slot, on != 0);
+    }
+}
+
 /// Scales the slot's model about the bone it hangs from.
 /// # Safety
 /// `r` must come from `renderer_new`.
@@ -1275,10 +1286,11 @@ mod tests {
                     &|| renderer_load_cape(r, slot, 64, 32, 0, 0, NONE.as_ptr(), 0),
                     &|| renderer_load_elytra(r, slot, 64, 32, 0, 0, NONE.as_ptr(), 0),
                 ];
-                let quiet: [&dyn Fn(); 7] = [
+                let quiet: [&dyn Fn(); 8] = [
                     &|| renderer_load_player(r, slot, 0), &|| renderer_play(r, slot, 0.0), &|| renderer_stop(r, slot),
                     &|| renderer_set_visible(r, slot, 0), &|| renderer_set_scale(r, slot, 2.0),
                     &|| renderer_set_elytra_pose(r, slot, 2, 0.5), &|| renderer_clear(r, slot),
+                    &|| renderer_set_glow(r, slot, 1),
                 ];
                 for load in loads {
                     (*r).error.clear();

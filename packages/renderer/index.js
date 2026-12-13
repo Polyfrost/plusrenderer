@@ -28,6 +28,8 @@ void main() {
     fragColor = u_glow ? texel : vec4(texel.rgb * v_shade, texel.a);
 }`;
 
+const GLOW = 0x80000000;
+
 export const defaultWasmUrl = new URL("./plusrenderer.wasm", import.meta.url);
 
 export const PREVIEW_WEARER = 0xffffffffffffffffn;
@@ -56,21 +58,6 @@ function compile(gl, type, source) {
         throw new Error(gl.getShaderInfoLog(shader));
     }
     return shader;
-}
-
-function rgba(image) {
-    const { width, height } = image;
-    if (ArrayBuffer.isView(image.data)) return { width, height, data: image.data };
-    const context = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true });
-    context.drawImage(image, 0, 0);
-    return { width, height, data: context.getImageData(0, 0, width, height).data };
-}
-
-function stacked(frame, height) {
-    const { width, data } = rgba(frame);
-    const out = new Uint8Array(width * height * 4);
-    for (let at = 0; at + data.length <= out.length; at += data.length) out.set(data, at);
-    return { width, height, data: out };
 }
 
 export class Renderer {
@@ -205,11 +192,12 @@ export class Renderer {
         this.check(frames);
         this.setTexture(slot, frames > 1 ? sheet : still);
         const sized = glow && glow.width === still.width && glow.height === still.height;
-        this.setGlow(slot, !sized ? null : frames > 1 ? stacked(glow, sheet.height) : glow);
+        this.setGlow(slot, sized ? glow : null);
     }
 
     setGlow(slot, image) {
         this.dirty = true;
+        this.wasm.renderer_set_glow(this.handle, slotOf(slot), image ? 1 : 0);
         if (!image) {
             if (this.glows[slot]) this.gl.deleteTexture(this.glows[slot]);
             this.glows[slot] = undefined;
@@ -386,11 +374,7 @@ export class Renderer {
     upload2d(texture, image) {
         const gl = this.gl;
         gl.bindTexture(gl.TEXTURE_2D, texture);
-        if (ArrayBuffer.isView(image.data)) {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, image.width, image.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, image.data);
-        } else {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
-        }
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
 
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -460,21 +444,21 @@ export class Renderer {
         let draws = 0;
 
         for (let i = 0; i < runs.length; i += 3) {
-            const texture = this.textures[runs[i]];
+            const glowing = runs[i] >= GLOW;
+            const slot = glowing ? runs[i] - GLOW : runs[i];
+            const texture = (glowing ? this.glows : this.textures)[slot];
             if (!texture) continue;
             gl.bindTexture(gl.TEXTURE_2D, texture);
+            if (glowing) {
+                gl.uniform1i(this.glowing, 1);
+                gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
+            }
             gl.drawElements(gl.TRIANGLES, runs[i + 2], gl.UNSIGNED_SHORT, runs[i + 1] * 2);
+            if (glowing) {
+                gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                gl.uniform1i(this.glowing, 0);
+            }
             triangles += runs[i + 2] / 3;
-            draws += 1;
-
-            const glow = this.glows[runs[i]];
-            if (!glow) continue;
-            gl.bindTexture(gl.TEXTURE_2D, glow);
-            gl.uniform1i(this.glowing, 1);
-            gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE);
-            gl.drawElements(gl.TRIANGLES, runs[i + 2], gl.UNSIGNED_SHORT, runs[i + 1] * 2);
-            gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-            gl.uniform1i(this.glowing, 0);
             draws += 1;
         }
 

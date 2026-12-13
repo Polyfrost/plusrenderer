@@ -389,6 +389,17 @@ pub unsafe extern "system" fn Java_org_polyfrost_plusrenderer_Renderer_nSetElytr
 }
 
 #[no_mangle]
+pub unsafe extern "system" fn Java_org_polyfrost_plusrenderer_Renderer_nSetGlow(
+    _: JNIEnv,
+    _: JClass,
+    r: jlong,
+    slot: jint,
+    on: jboolean,
+) {
+    renderer_set_glow(r as *mut Renderer, slot as u32, on as u32);
+}
+
+#[no_mangle]
 pub unsafe extern "system" fn Java_org_polyfrost_plusrenderer_Renderer_nSetVisible(
     _: JNIEnv,
     _: JClass,
