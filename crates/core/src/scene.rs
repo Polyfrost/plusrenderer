@@ -40,7 +40,7 @@ use crate::molang::{self, Interner, Rules, Runtime, FRAME_FUEL};
 use crate::player::{self, Arms, ElytraPose};
 use crate::pose::{
     held_channels, hold_channels, inverse, restore_channels, world_transforms,
-    world_transforms_resolved, BonePose, Pose,
+    world_transforms_resolved, BonePose, Legs, Pose,
 };
 use crate::reactions::{self, Lead, ReactionOut, ReactionRecord, Speed};
 use crate::roles::{self, Placement, RoleInput};
@@ -2466,9 +2466,9 @@ impl Scene {
         self.refresh_names();
         let root = self.pose_wearer(input);
         let input = &WearerInput { root, ..*input };
-        self.transform();
+        self.transform_from(0, Some(input.wearer));
         if let Some(first) = self.settle_springs(input) {
-            self.transform_from(first);
+            self.transform_from(first, Some(input.wearer));
         }
         if !self.locators.is_empty() || self.runs_effects() {
             self.pose_wings(input.raw);
@@ -3722,11 +3722,13 @@ impl Scene {
             ring_turns: declared.ring_turns.max(needed.ring_turns),
             ring_gates: declared.ring_gates.max(needed.ring_gates),
             held_channels: declared.held_channels.max(needed.held_channels),
+            draped: needed.draped,
         };
         let stateful = !animations.is_empty()
             || controllers.is_some()
             || !asset.reactions.is_empty()
             || !asset.springs.is_empty()
+            || declarations.draped
             || !asset.effects.is_empty();
         let cosmetic = if stateful {
             Some(self.wearers.add_cosmetic(declarations)?)
@@ -3920,14 +3922,15 @@ impl Scene {
     }
 
     fn transform(&mut self) {
-        self.transform_from(0);
+        self.transform_from(0, None);
     }
 
-    fn transform_from(&mut self, first: usize) {
+    fn transform_from(&mut self, first: usize, wearer: Option<u64>) {
         self.refresh_names();
         let game = &self.game_parts;
         let rig_parts = &self.names.rig_parts;
         let rig = self.rig;
+        let capsules = springs::capsules(rig).iter().zip(&self.names.capsules);
 
         for i in first..self.slots.len() {
             // Lower slots are done, so a cosmetic bone parented to `head` follows the player's.
@@ -3937,6 +3940,22 @@ impl Scene {
                 continue;
             };
 
+            let leg = |name: &str| {
+                let (_, &ext) = capsules.clone().find(|(c, _)| c.bone == name)?;
+                ext_bone(rig, game, rig_parts, lower, ext, name).map(|(tf, _)| tf)
+            };
+            let legs = if model.draped() {
+                let held = slot
+                    .cosmetic
+                    .zip(wearer)
+                    .and_then(|(cosmetic, wearer)| self.wearers.record(cosmetic, wearer))
+                    .map(|record| (record.drape, record.now));
+                leg("rightLeg")
+                    .zip(leg("leftLeg"))
+                    .map(|(right, left)| Legs::new(right, left, held))
+            } else {
+                None
+            };
             let scale = Affine::scale([slot.scale; 3]);
             world_transforms_resolved(
                 model,
@@ -3948,6 +3967,7 @@ impl Scene {
                     Some(host.mul(&Affine::about(pivot, &scale)))
                 },
                 &slot.emote.carried,
+                legs,
                 &mut slot.transforms,
             );
             let Slot {
@@ -3973,6 +3993,7 @@ impl Scene {
                     Some(host.mul(&Affine::about(pivot, &scale)))
                 },
                 &[],
+                None,
                 &mut props.transforms,
             );
         }
@@ -5111,6 +5132,7 @@ mod tests {
         let asset = Arc::get_mut(&mut worn).unwrap();
         let model = asset.model.as_mut().unwrap();
         model.bones[0].spring = Some(crate::ir::SpringParams::default());
+        model.bones[0].drape = Some(crate::ir::Drape { right: [15.0; 2], left: [15.0; 2], fall: 2.0 });
         asset.springs = springs::build(model, &mut Report::new(Mode::Client));
         assert!(!asset.springs.is_empty());
         let mut pet = heavy("heavy_pet", Kind::Pet);

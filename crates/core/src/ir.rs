@@ -145,6 +145,7 @@ pub struct Bone {
     pub glow: Option<u8>,
     pub locators: Vec<Locator>,
     pub spring: Option<SpringParams>,
+    pub drape: Option<Drape>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,6 +159,37 @@ impl Locator {
     pub fn world(&self, bone: &Affine) -> Affine {
         bone.mul(&Affine::translation(self.offset))
             .mul(&bedrock_rotation(self.rotation))
+    }
+}
+
+/// Cloth resting on the legs: the bone swings about its pivot with whichever leg pushes it furthest.
+/// Each pair is how many degrees that leg swings forward and backward before it reaches the bone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drape {
+    pub right: [f32; 2],
+    pub left: [f32; 2],
+    /// How fast the cloth sinks back once a leg leaves it, per second. Lower is slower.
+    pub fall: f32,
+}
+
+impl Model {
+    pub fn draped(&self) -> bool {
+        self.bones.iter().any(|b| b.drape.is_some())
+    }
+}
+
+impl Drape {
+    pub const FALL: f32 = 2.0;
+
+    /// Degrees the bone swings, forward positive. `reach` is how far each leg holds the cloth:
+    /// right forward, right backward, left forward, left backward.
+    pub fn swing(&self, reach: [f32; 4]) -> f32 {
+        let push = |side: usize| {
+            (reach[side] - self.right[side])
+                .max(reach[side + 2] - self.left[side])
+                .max(0.0)
+        };
+        push(0) - push(1)
     }
 }
 

@@ -589,6 +589,7 @@ mod tests {
                 glow: None,
                 locators: Vec::new(),
                 spring: None,
+                drape: None,
             })
             .collect();
         bones.truncate(bone_count);
