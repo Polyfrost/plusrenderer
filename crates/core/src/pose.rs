@@ -2,7 +2,10 @@
 
 use crate::animation::Animation;
 use crate::ir::Model;
-use crate::math::{bedrock_rotation, Affine};
+use crate::math::{bedrock_rotation, dot, Affine};
+use crate::wearer::DRAPE_CLOCK;
+
+const DRAPE_GAP_SECONDS: f32 = 0.5;
 
 /// In file-space units and signs. `world_transforms` converts.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,6 +136,7 @@ pub fn world_transforms_carried<F>(
         pose,
         |bone| external(model.bones[bone].parent_name.as_deref()?),
         carried,
+        None,
         out,
     );
 }
@@ -142,6 +146,7 @@ pub fn world_transforms_resolved<F>(
     pose: Option<&Pose>,
     mut external: F,
     carried: &[(usize, usize)],
+    mut legs: Option<Legs<'_>>,
     out: &mut Vec<Affine>,
 ) where
     F: FnMut(usize) -> Option<Affine>,
@@ -178,8 +183,89 @@ pub fn world_transforms_resolved<F>(
                 .unwrap_or(Affine::IDENTITY),
         };
 
+        let local = match (bone.drape, &mut legs) {
+            (Some(drape), Some(legs)) => {
+                let swing = drape.swing(legs.reach(&parent, drape.fall));
+                Affine::about(bone.pivot, &Affine::rot_x(-swing.to_radians())).mul(&local)
+            }
+            _ => local,
+        };
+
         out.push(parent.mul(&local));
     }
+}
+
+/// The wearer's legs, and how far they still hold up the cloth draped over them.
+pub struct Legs<'a> {
+    right: Affine,
+    left: Affine,
+    held: Option<(&'a mut [f32], f32)>,
+    lifted: Option<[f32; 4]>,
+    /// The last frame asked about. Bones side by side share one.
+    last: Option<(Affine, [f32; 4])>,
+}
+
+impl<'a> Legs<'a> {
+    /// `held` is the wearer's drape record and its clock. Without it the cloth follows the legs exactly.
+    pub fn new(right: Affine, left: Affine, held: Option<(&'a mut [f32], f32)>) -> Self {
+        Legs {
+            right,
+            left,
+            held,
+            lifted: None,
+            last: None,
+        }
+    }
+
+    /// The first draped bone sets what the legs hold. Bones in other frames still never sink into a leg.
+    fn reach(&mut self, frame: &Affine, fall: f32) -> [f32; 4] {
+        if let Some((_, reach)) = self.last.filter(|(last, _)| last == frame) {
+            return reach;
+        }
+        let [right, left] = [&self.right, &self.left].map(|leg| leg_swing(frame, leg));
+        let legs = [right, -right, left, -left].map(|v| v.max(0.0));
+        let held = &mut self.held;
+        let lifted = *self.lifted.get_or_insert_with(|| match held {
+            Some((record, now)) => sink(record, *now, legs, fall),
+            None => legs,
+        });
+        let reach = std::array::from_fn(|i| legs[i].max(lifted[i]));
+        self.last = Some((*frame, reach));
+        reach
+    }
+}
+
+/// Lifts at once and sinks like a critically damped spring, the same at any frame rate.
+fn sink(record: &mut [f32], now: f32, legs: [f32; 4], fall: f32) -> [f32; 4] {
+    let Some((state, [clock])) = record.split_at_mut_checked(DRAPE_CLOCK) else {
+        return legs;
+    };
+    let dt = now - *clock;
+    *clock = now;
+    let (at, speed) = state.split_at_mut(4);
+    if !(0.0..=DRAPE_GAP_SECONDS).contains(&dt) {
+        at.copy_from_slice(&legs);
+        speed.fill(0.0);
+        return legs;
+    }
+    let decay = libm::expf(-fall * dt);
+    std::array::from_fn(|i| {
+        let pull = speed[i] + fall * at[i];
+        let next = (at[i] + pull * dt) * decay;
+        speed[i] = (speed[i] - fall * pull * dt) * decay;
+        at[i] = next;
+        if next < legs[i] {
+            (at[i], speed[i]) = (legs[i], 0.0);
+        }
+        at[i]
+    })
+}
+
+/// Degrees `leg` points forward of straight down, seen from `frame`.
+fn leg_swing(frame: &Affine, leg: &Affine) -> f32 {
+    let down = leg.vector([0.0, -1.0, 0.0]);
+    let along = |axis| dot(down, frame.vector(axis));
+    libm::atan2f(along([0.0, 0.0, 1.0]), along([0.0, -1.0, 0.0])).to_degrees()
 }
 
 pub fn inverse(a: &Affine) -> Option<Affine> {
@@ -222,6 +308,56 @@ mod tests {
         let mut out = Vec::new();
         world_transforms(model, pose, |_| None, &mut out);
         out
+    }
+
+    #[test]
+    fn a_draped_bone_swings_with_the_leg_from_the_frame_it_hangs_in() {
+        let model = crate::bedrock::parse_one(
+            r#"{"minecraft:geometry":[{"description":{"identifier":"geometry.a"},"bones":[
+                {"name":"hem","pivot":[0,12,0],"polyplus:drape":{"rightLeg":[20,null],"leftLeg":[20,null]}}]}]}"#,
+        )
+        .unwrap();
+        let hem = |lean: f32, right: f32, left: f32| {
+            let leg = |deg: f32| crate::math::Affine::rot_x(-(deg + lean).to_radians());
+            let mut parented = model.clone();
+            parented.bones[0].parent_name = Some("body".into());
+            let mut out = Vec::new();
+            super::world_transforms_resolved(
+                &parented,
+                None,
+                |_| Some(crate::math::Affine::rot_x(-lean.to_radians())),
+                &[],
+                Some(super::Legs::new(leg(right), leg(left), None)),
+                &mut out,
+            );
+            let down = out[0].vector([0.0, -1.0, 0.0]);
+            down[2].atan2(-down[1]).to_degrees() - lean
+        };
+        for lean in [0.0, 30.0] {
+            assert!((hem(lean, 65.0, -65.0) - 45.0).abs() < 1e-3);
+            assert!((hem(lean, -65.0, 50.0) - 30.0).abs() < 1e-3);
+            assert!(hem(lean, 10.0, -65.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn draped_cloth_lifts_at_once_and_sinks_slowly_at_any_frame_rate() {
+        let sunk = |fps: u32| {
+            let mut record = [0.0; crate::wearer::DRAPE_FLOATS];
+            record[super::DRAPE_CLOCK] = crate::wearer::TIME_NEVER;
+            let up = [60.0, 0.0, 0.0, 0.0];
+            super::sink(&mut record, 0.0, [0.0; 4], 2.0);
+            assert_eq!(super::sink(&mut record, 0.01, up, 2.0), up);
+            assert_eq!(super::sink(&mut record, 0.01, [0.0; 4], 2.0), up);
+            let mut last = up;
+            for frame in 1..=fps {
+                last = super::sink(&mut record, 0.01 + frame as f32 / fps as f32, [0.0; 4], 2.0);
+            }
+            assert_eq!(super::sink(&mut record, 90.0, [0.0; 4], 2.0), [0.0; 4]);
+            last[0]
+        };
+        assert!((sunk(30) - 60.0 * 3.0 * (-2.0f32).exp()).abs() < 0.05);
+        assert!((sunk(30) - sunk(240)).abs() < 0.05);
     }
 
     #[test]

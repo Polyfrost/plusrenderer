@@ -560,6 +560,7 @@ mod tests {
                 glow: None,
                 locators: Vec::new(),
                 spring: None,
+                drape: None,
             }],
         }
     }

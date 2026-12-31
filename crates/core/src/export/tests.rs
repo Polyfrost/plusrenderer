@@ -49,6 +49,7 @@ fn bone(name: &str, cubes: Vec<Cube>) -> Bone {
         glow: None,
         locators: Vec::new(),
         spring: None,
+        drape: None,
     }
 }
 

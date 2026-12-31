@@ -1092,6 +1092,7 @@ mod tests {
             glow: None,
             locators: Vec::new(),
             spring: None,
+            drape: None,
         };
         Model {
             identifier: "geometry.wings".to_string(),

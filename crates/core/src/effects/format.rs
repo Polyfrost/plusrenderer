@@ -1866,6 +1866,7 @@ pub(super) mod tests {
                     rotation: [0.0; 3],
                 }],
                 spring: None,
+                drape: None,
             }],
         }
     }

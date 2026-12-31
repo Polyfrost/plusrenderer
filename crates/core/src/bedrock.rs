@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::ir::{Bone, Cube, Face, FaceUv, Locator, Model, SpringParams};
+use crate::ir::{Bone, Cube, Drape, Face, FaceUv, Locator, Model, SpringParams};
 use crate::issues::{join, path, Issue, IssueCode, Mode, Report};
 
 #[derive(Debug)]
@@ -42,6 +42,7 @@ pub struct Fault {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FaultKind {
+    DrapeInvalid,
     SpringNotObject,
     SpringUnknownKey,
     SpringWrongType,
@@ -64,6 +65,7 @@ pub fn report_faults(file: &str, faults: &[Fault], report: &mut Report) {
             FaultKind::SpringNotObject | FaultKind::SpringWrongType => {
                 Issue::error(IssueCode::SpringInvalid, at)
             }
+            FaultKind::DrapeInvalid => Issue::error(IssueCode::GeometryInvalid, at),
             FaultKind::SpringOutOfRange { value } => {
                 Issue::warning(IssueCode::SpringSettingRange, at).value("value", value)
             }
@@ -137,6 +139,7 @@ fn build(raw: RawGeometry, faults: &mut Vec<Fault>) -> Result<Model, Error> {
         (
             locators(b.locators.as_ref(), &at, faults),
             b.spring.as_ref().and_then(|v| spring(v, &at, faults)),
+            b.drape.as_ref().and_then(|v| drape(v, &at, faults)),
         )
     })?;
     flag_duplicate_locators(&mut bones, &model_at, faults);
@@ -151,7 +154,7 @@ fn build(raw: RawGeometry, faults: &mut Vec<Fault>) -> Result<Model, Error> {
 /// Parents first. A bone whose parent is outside the file becomes a root but keeps `parent_name`.
 fn topo_sort(
     raw: Vec<RawBone>,
-    mut extras: impl FnMut(&RawBone) -> (Vec<Locator>, Option<SpringParams>),
+    mut extras: impl FnMut(&RawBone) -> (Vec<Locator>, Option<SpringParams>, Option<Drape>),
 ) -> Result<Vec<Bone>, Error> {
     let index: HashMap<&str, usize> = raw
         .iter()
@@ -203,7 +206,7 @@ fn topo_sort(
                 .as_deref()
                 .and_then(|p| index.get(p))
                 .and_then(|&p| placed[p]);
-            let (locators, spring) = extras(b);
+            let (locators, spring, drape) = extras(b);
 
             Bone {
                 name: b.name.clone(),
@@ -219,6 +222,7 @@ fn topo_sort(
                 glow: None,
                 locators,
                 spring,
+                drape,
             }
         })
         .collect())
@@ -340,6 +344,33 @@ fn spring(value: &Value, at: &str, faults: &mut Vec<Fault>) -> Option<SpringPara
         }
     }
     Some(params)
+}
+
+fn drape(value: &Value, at: &str, faults: &mut Vec<Fault>) -> Option<Drape> {
+    let leg = |name: &str| {
+        let [forward, backward] = value.get(name)?.as_array()?.as_slice() else {
+            return None;
+        };
+        let degrees = |v: &Value| match v {
+            Value::Null => Some(f32::INFINITY),
+            v => v.as_f64().map(|d| d as f32).filter(|d| *d >= 0.0),
+        };
+        Some([degrees(forward)?, degrees(backward)?])
+    };
+    let found = leg("rightLeg")
+        .zip(leg("leftLeg"))
+        .zip(match value.get("fall") {
+            None => Some(Drape::FALL),
+            Some(v) => v.as_f64().map(|f| f as f32).filter(|f| *f > 0.0),
+        })
+        .map(|((right, left), fall)| Drape { right, left, fall });
+    if found.is_none() {
+        faults.push(Fault {
+            at: join(at, "polyplus:drape"),
+            kind: FaultKind::DrapeInvalid,
+        });
+    }
+    found
 }
 
 fn cube(raw: &RawCube, bone_mirror: bool) -> Cube {
@@ -477,6 +508,8 @@ struct RawBone {
     locators: Option<Value>,
     #[serde(rename = "polyplus:spring")]
     spring: Option<Value>,
+    #[serde(rename = "polyplus:drape")]
+    drape: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -589,6 +622,20 @@ mod tests {
             }}]}}"#
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn drape_blocks_parse_and_follow_the_leg_that_pushes_furthest() {
+        let p = checked(
+            r#"{ "name": "a", "polyplus:drape": { "rightLeg": [20, null], "leftLeg": [36, null] } },
+               { "name": "b", "polyplus:drape": { "rightLeg": [20, -1], "leftLeg": [36, 5] } }"#,
+        );
+        assert_eq!(p.faults.len(), 1);
+        assert_eq!(p.models[0].bones[1].drape, None);
+        let drape = p.models[0].bones[0].drape.unwrap();
+        assert_eq!(drape.swing([60.0, 0.0, 0.0, 60.0]), 40.0);
+        assert_eq!(drape.swing([0.0, 60.0, 60.0, 0.0]), 24.0);
+        assert_eq!(drape.swing([10.0, 0.0, 0.0, 80.0]), 0.0);
     }
 
     #[test]

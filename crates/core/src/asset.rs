@@ -1485,6 +1485,7 @@ pub fn record_plan(a: &CosmeticAsset) -> RecordPlan {
             ring_turns: fx.ring_turns,
             ring_gates: fx.ring_gates,
             held_channels: held_channels(a),
+            draped: a.model.as_ref().is_some_and(Model::draped),
         },
         reaction_floats,
         timeline,

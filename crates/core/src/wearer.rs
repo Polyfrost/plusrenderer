@@ -19,6 +19,9 @@ pub const RECORD_HEADER_BYTES: usize = std::mem::size_of::<Header>();
 pub const SPRING_HEADER_FLOATS: usize = 13;
 pub const SPRING_ROOT: usize = 0;
 pub const SPRING_CLOCK: usize = 12;
+/// Four leg reaches, their speeds, then the clock.
+pub const DRAPE_FLOATS: usize = 9;
+pub const DRAPE_CLOCK: usize = 8;
 pub const RING_POINTS: usize = EFFECT_RING_POINTS as usize;
 pub const RING_HEAD: usize = 0;
 pub const RING_TIME: usize = 1;
@@ -68,9 +71,18 @@ pub struct WearerDeclarations {
     pub ring_turns: usize,
     pub ring_gates: usize,
     pub held_channels: usize,
+    pub draped: bool,
 }
 
 impl WearerDeclarations {
+    fn drape(&self) -> usize {
+        if self.draped {
+            DRAPE_FLOATS
+        } else {
+            0
+        }
+    }
+
     pub fn spring_header(&self) -> usize {
         if self.spring_bones > 0 {
             SPRING_HEADER_FLOATS
@@ -124,6 +136,7 @@ impl RecordLayout {
             .and_then(|n| n.checked_add(d.effect_times))
             .and_then(|n| n.checked_add(d.effect_floats))
             .and_then(|n| n.checked_add(d.spring_header()))
+            .and_then(|n| n.checked_add(d.drape()))
             .and_then(|n| n.checked_add(d.rings.checked_mul(RING_CLOCK_FLOATS)?))
             .and_then(|n| n.checked_add(d.ring_points.checked_mul(RING_POINT_FLOATS)?))
             .and_then(|n| n.checked_add(d.ring_turns))
@@ -191,6 +204,7 @@ pub struct WearerRecord<'a> {
     pub one_shot_starts: &'a mut [f32],
     pub spring_bones: &'a mut [f32],
     pub spring_header: &'a mut [f32],
+    pub drape: &'a mut [f32],
     pub effect_times: &'a mut [f32],
     pub effect_floats: &'a mut [f32],
     pub rings: &'a mut [f32],
@@ -214,6 +228,9 @@ impl WearerRecord<'_> {
         if let Some(clock) = self.spring_header.get_mut(SPRING_CLOCK) {
             *clock = TIME_NEVER;
         }
+        if let Some(clock) = self.drape.get_mut(DRAPE_CLOCK) {
+            *clock = TIME_NEVER;
+        }
         for clock in self.ring_clocks() {
             reset_ring_clock(clock);
         }
@@ -233,6 +250,7 @@ impl WearerRecord<'_> {
             .chain(self.one_shot_starts.iter_mut())
             .chain(self.effect_times.iter_mut())
             .chain(self.spring_header.get_mut(SPRING_CLOCK))
+            .chain(self.drape.get_mut(DRAPE_CLOCK))
         {
             *time -= delta;
         }
@@ -318,6 +336,7 @@ impl Pool {
         let (one_shot_starts, rest) = rest.split_at_mut(d.one_shots);
         let (spring_bones, rest) = rest.split_at_mut(d.spring_bones * SPRING_BONE_FLOATS);
         let (spring_header, rest) = rest.split_at_mut(d.spring_header());
+        let (drape, rest) = rest.split_at_mut(d.drape());
         let (effect_times, rest) = rest.split_at_mut(d.effect_times);
         let (effect_floats, rings) = rest.split_at_mut(d.effect_floats);
         let (controller_states, rest) = ints.split_at_mut(d.controllers);
@@ -338,6 +357,7 @@ impl Pool {
             one_shot_starts,
             spring_bones,
             spring_header,
+            drape,
             effect_times,
             effect_floats,
             rings,
@@ -383,6 +403,7 @@ impl Pool {
         rec.controller_states.fill(0);
         rec.spring_bones.fill(0.0);
         rec.spring_header.fill(f32::NAN);
+        rec.drape.fill(0.0);
         rec.effect_floats.fill(0.0);
         rec.rings.fill(0.0);
         rec.disabled.fill(0);
