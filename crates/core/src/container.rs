@@ -44,6 +44,7 @@ pub const ENGINE_CAPABILITIES: &[&str] = &[
     "pets",
     "roles",
     "events",
+    "owner_skin",
 ];
 pub const MANIFEST: &str = "manifest.json";
 pub const MANIFEST_KEYS: [&str; 4] = ["format", "kind", "id", "requires"];

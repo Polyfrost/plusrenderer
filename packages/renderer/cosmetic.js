@@ -5,7 +5,7 @@ export const RIGS = Object.freeze(["player", "actor", "boat", "minecart", "horse
 export const RIG_VALUES = Object.freeze({ player: 0, actor: 2, boat: 3, minecart: 4, horse: 5 });
 export const STATUSES = Object.freeze(["asset", "draft", "skipped", "invalid", "legacy"]);
 export const ENGINE_CAPABILITIES = Object.freeze([
-    "controllers", "springs", "effects", "particles", "trails", "sounds", "custom_colors", "rigs", "pets", "roles", "events",
+    "controllers", "springs", "effects", "particles", "trails", "sounds", "custom_colors", "rigs", "pets", "roles", "events", "owner_skin",
 ]);
 export const HOST_CAPABILITIES = Object.freeze(["reactions", "palettes"]);
 export const AUTHORING_CAPABILITIES = Object.freeze([...HOST_CAPABILITIES, ...ENGINE_CAPABILITIES]);

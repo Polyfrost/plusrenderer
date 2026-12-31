@@ -52,7 +52,7 @@ pub const CONTROLLERS_DIR: &str = "animation_controllers";
 pub const CONTROLLER_EXT: &str = "animation_controllers.json";
 pub const ITEM_PALETTE_TONES: usize = 255;
 pub const ITEM_PALETTE_SLOTS: usize = ITEM_PALETTE_TONES / MAX_TONES + 1;
-pub const ENGINE_ORDER: [&str; 13] = [
+pub const ENGINE_ORDER: [&str; 14] = [
     "controllers",
     "springs",
     "effects",
@@ -66,6 +66,7 @@ pub const ENGINE_ORDER: [&str; 13] = [
     "pets",
     "roles",
     "events",
+    "owner_skin",
 ];
 
 const TEXTURE_KEYS: [&str; 2] = ["id", "palette"];
@@ -1549,6 +1550,7 @@ pub fn required_capabilities(a: &CosmeticAsset) -> Vec<&'static str> {
         a.kind == Kind::Pet,
         !a.roles.is_empty(),
         moments,
+        a.requires.iter().any(|name| name == "owner_skin"),
     ];
     ENGINE_ORDER
         .iter()
