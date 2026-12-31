@@ -129,6 +129,9 @@ public class RendererTest {
         assertEquals(1, Renderer.bundlePart(names, Renderer.GEOMETRY));
         assertEquals(0, Renderer.bundlePart(names, Renderer.TEXTURE));
         assertEquals(-1, Renderer.bundlePart(names, Renderer.SHEET));
+        String[] cape = {"cape_glow.png", "cape.png", "metadata.json"};
+        assertEquals(-1, Renderer.bundlePart(cape, Renderer.GLOW));
+        assertEquals(0, Renderer.bundlePart(cape, Renderer.CAPE | Renderer.GLOW));
         assertArrayEquals(new int[] {2, 1}, Renderer.bundleControllers(
                 new String[] {"a.png", "x.animation_controllers.json", "animation_controllers/y.json"}));
     }

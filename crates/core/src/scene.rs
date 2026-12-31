@@ -401,6 +401,7 @@ struct Slot {
     model: Option<Model>,
     visible: bool,
     cull: bool,
+    glow: bool,
     /// Without controllers only the file's first animation plays, as in game. Controllers choose among all of them.
     animations: Vec<Animation>,
     binds: Vec<Vec<Option<usize>>>,
@@ -590,6 +591,7 @@ impl Slot {
             model: None,
             visible: true,
             cull: true,
+            glow: false,
             animations: Vec::new(),
             binds: Vec::new(),
             offsets: Vec::new(),
@@ -2157,6 +2159,7 @@ impl Scene {
         }
         let slot = self.reshape(index);
         slot.set_model(model, cull, frames, seconds);
+        slot.glow = false;
         slot.prop_of = None;
         let (cosmetic, channels) = (slot.cosmetic, slot.refresh_held());
         if let Some(cosmetic) = cosmetic {
@@ -2185,6 +2188,16 @@ impl Scene {
     /// Multi-frame textures come from `bundle::cape_sheet`.
     pub fn load_cape(&mut self, slot: usize, frames: u32, frame_seconds: f32) {
         self.remodel(slot, player::cape(), true, frames, frame_seconds);
+    }
+
+    /// The host holds a glow image for `slot` (the cape's, sized like its still). `Buffers`, `Mesh`
+    /// and `Skin` then repeat each of its polygons as a `build::GLOW` run. A reload clears it.
+    pub fn set_glow(&mut self, slot: usize, on: bool) {
+        let s = self.slot(slot);
+        if s.glow != on {
+            s.glow = on;
+            self.layout = self.layout.wrapping_add(1);
+        }
     }
 
     /// Takes the cape's texture and sheet, as vanilla draws a cape onto the elytra.
@@ -3987,6 +4000,7 @@ fn instances(slots: &[Slot], clock: f64, motion: Motion) -> Vec<Instance<'_>> {
         .filter_map(|(i, s)| {
             let mut instance = Instance::new(s.model.as_ref()?, &s.transforms, i as u32);
             instance.cull = s.cull;
+            instance.glow = s.glow;
             instance.frames = s.frames;
             instance.frame = s.frame(clock, motion);
             Some(instance)
@@ -4240,11 +4254,15 @@ mod tests {
         let crouch = java::Part { offset: [0.0, 3.2, 0.0], rotation: [0.4, 0.1, -0.2], scale: [1.0, 1.1, 0.9] };
         scene.set_game_part("root", [0.0; 3], &crouch);
         let runs = |runs: &[crate::mesh::MeshRun]| runs.iter().map(|r| (r.texture, r.start, r.count, r.cull)).collect::<Vec<_>>();
+        scene.skin_frame(&java::MODEL);
+        scene.set_glow(2, true);
         for seconds in [0.0, 0.7, 1.35] {
             scene.pose(seconds);
             let mesh = scene.build_mesh(&java::MODEL);
             let want = [mesh.positions.clone(), mesh.normals.clone(), mesh.uvs.clone()];
             let mesh_runs = runs(&mesh.runs);
+            let glow = mesh.runs.iter().position(|r| r.texture == 2 | crate::build::GLOW).expect("the cape's glow run");
+            assert_eq!((mesh.runs[glow - 1].texture, mesh.runs[glow].count), (2, mesh.runs[glow - 1].count));
             scene.skin_frame(&java::MODEL);
             let skin = &scene.skin;
             assert_eq!((runs(&skin.runs), &skin.glow), (mesh_runs, &scene.mesh.glow));

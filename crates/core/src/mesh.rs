@@ -1,6 +1,6 @@
 //! Posed 3D quads, for hosts with their own camera, lighting and depth buffer (the game).
 
-use crate::build::{cube_transform, face_uvs, Instance};
+use crate::build::{cube_transform, face_uvs, Instance, GLOW};
 use crate::ir::Face;
 use crate::math::{normalize, Affine};
 
@@ -36,41 +36,59 @@ impl Mesh {
         self.runs.clear();
 
         for inst in instances {
-            let start = (self.glow.len() / 4) as u32;
+            for (pass, texture) in passes(inst) {
+                let start = (self.glow.len() / 4) as u32;
 
-            for (bone, &bone_tf) in inst.model.bones.iter().zip(inst.transforms) {
-                let glow = bone.glow.unwrap_or(0);
-                for cube in &bone.cubes {
-                    let tf = to_host.mul(&cube_transform(bone_tf, cube));
-                    for face in Face::ALL {
-                        let Some(uv) = cube.faces[face.index()] else {
-                            continue;
-                        };
-                        let corners = cube.face_quad(face);
-                        let uvs = face_uvs(inst, uv);
-                        let normal = normalize(tf.vector(face.normal()));
+                for (bone, &bone_tf) in inst.model.bones.iter().zip(inst.transforms) {
+                    let glow = light(texture, bone.glow);
+                    for cube in &bone.cubes {
+                        let tf = to_host.mul(&cube_transform(bone_tf, cube));
+                        for face in Face::ALL {
+                            let Some(uv) = cube.faces[face.index()] else {
+                                continue;
+                            };
+                            let corners = cube.face_quad(face);
+                            let uvs = face_uvs(&pass, uv);
+                            let normal = normalize(tf.vector(face.normal()));
 
-                        // `face_quad` is clockwise from outside. GL wants CCW, in vanilla's corner order.
-                        for i in [1, 0, 3, 2] {
-                            self.positions.extend_from_slice(&tf.point(corners[i]));
-                            self.normals.extend_from_slice(&normal);
-                            self.uvs.extend_from_slice(&uvs[i]);
-                            self.glow.push(glow);
+                            // `face_quad` is clockwise from outside. GL wants CCW, in vanilla's corner order.
+                            for i in [1, 0, 3, 2] {
+                                self.positions.extend_from_slice(&tf.point(corners[i]));
+                                self.normals.extend_from_slice(&normal);
+                                self.uvs.extend_from_slice(&uvs[i]);
+                                self.glow.push(glow);
+                            }
                         }
                     }
                 }
-            }
 
-            let count = (self.glow.len() / 4) as u32 - start;
-            if count > 0 {
-                self.runs.push(MeshRun {
-                    texture: inst.texture,
-                    start,
-                    count,
-                    cull: inst.cull as u32,
-                });
+                let count = (self.glow.len() / 4) as u32 - start;
+                if count > 0 {
+                    self.runs.push(MeshRun {
+                        texture,
+                        start,
+                        count,
+                        cull: inst.cull as u32,
+                    });
+                }
             }
         }
+    }
+}
+
+/// The instance, then for a glowing one its glow pass: the same quads as a `GLOW` run, with UVs
+/// on the still-sized glow image whatever the sheet's frame.
+fn passes<'a>(inst: &Instance<'a>) -> impl Iterator<Item = (Instance<'a>, u32)> {
+    let glow = inst.glow.then(|| (Instance { frames: 1, frame: 0, ..*inst }, inst.texture | GLOW));
+    std::iter::once((*inst, inst.texture)).chain(glow)
+}
+
+/// A glow pass is unlit: fully lit whatever the bone's own glow.
+fn light(texture: u32, bone: Option<u8>) -> u8 {
+    if texture & GLOW != 0 {
+        15
+    } else {
+        bone.unwrap_or(0)
     }
 }
 
@@ -98,43 +116,45 @@ impl Skin {
 
         let mut base = 0u32;
         for (n, inst) in instances.iter().enumerate() {
-            let start = (self.glow.len() / 4) as u32;
             let rest = Instance { frame: 0, ..*inst };
+            for (pass, texture) in passes(&rest) {
+                let start = (self.glow.len() / 4) as u32;
 
-            for (b, bone) in inst.model.bones.iter().enumerate() {
-                let glow = bone.glow.unwrap_or(0);
-                for cube in &bone.cubes {
-                    let tf = cube_transform(Affine::IDENTITY, cube);
-                    for face in Face::ALL {
-                        let Some(uv) = cube.faces[face.index()] else {
-                            continue;
-                        };
-                        let corners = cube.face_quad(face);
-                        let uvs = face_uvs(&rest, uv);
-                        let normal = normalize(tf.vector(face.normal()));
+                for (b, bone) in inst.model.bones.iter().enumerate() {
+                    let glow = light(texture, bone.glow);
+                    for cube in &bone.cubes {
+                        let tf = cube_transform(Affine::IDENTITY, cube);
+                        for face in Face::ALL {
+                            let Some(uv) = cube.faces[face.index()] else {
+                                continue;
+                            };
+                            let corners = cube.face_quad(face);
+                            let uvs = face_uvs(&pass, uv);
+                            let normal = normalize(tf.vector(face.normal()));
 
-                        for i in [1, 0, 3, 2] {
-                            self.positions.extend_from_slice(&tf.point(corners[i]));
-                            self.normals.extend_from_slice(&normal);
-                            self.uvs.extend_from_slice(&uvs[i]);
-                            self.glow.push(glow);
-                            self.bones.push(base + b as u32);
+                            for i in [1, 0, 3, 2] {
+                                self.positions.extend_from_slice(&tf.point(corners[i]));
+                                self.normals.extend_from_slice(&normal);
+                                self.uvs.extend_from_slice(&uvs[i]);
+                                self.glow.push(glow);
+                                self.bones.push(base + b as u32);
+                            }
                         }
                     }
                 }
+
+                let count = (self.glow.len() / 4) as u32 - start;
+                if count > 0 {
+                    self.runs.push(MeshRun {
+                        texture,
+                        start,
+                        count,
+                        cull: inst.cull as u32,
+                    });
+                    self.run_instances.push(n as u32);
+                }
             }
             base += inst.model.bones.len() as u32;
-
-            let count = (self.glow.len() / 4) as u32 - start;
-            if count > 0 {
-                self.runs.push(MeshRun {
-                    texture: inst.texture,
-                    start,
-                    count,
-                    cull: inst.cull as u32,
-                });
-                self.run_instances.push(n as u32);
-            }
         }
         self.bone_count = base;
     }
@@ -150,9 +170,10 @@ impl Skin {
 
     pub fn frame_offsets(&self, instances: &[Instance], out: &mut Vec<f32>) {
         out.clear();
-        for &i in &self.run_instances {
+        for (run, &i) in self.runs.iter().zip(&self.run_instances) {
             let inst = &instances[i as usize];
-            out.push(inst.frame as f32 / inst.frames.max(1) as f32);
+            let frame = if run.texture & GLOW != 0 { 0 } else { inst.frame };
+            out.push(frame as f32 / inst.frames.max(1) as f32);
         }
     }
 }

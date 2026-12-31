@@ -47,11 +47,15 @@ fn brightness(level: f32) -> f32 {
     f / (4.0 - 3.0 * f)
 }
 
+#[derive(Clone, Copy)]
 pub struct Instance<'a> {
     pub model: &'a Model,
     /// One per bone, from `pose::world_transforms`.
     pub transforms: &'a [Affine],
     pub texture: u32,
+    /// The slot has a glow image: every polygon is drawn again, after itself, as a `GLOW` run.
+    /// Its UVs index the still-sized glow image, whatever the sheet's frame.
+    pub glow: bool,
     /// Off for cosmetics, which the in-game client draws two-sided.
     pub cull: bool,
     /// The texture is a vertical sheet of `frames` frames, and `frame` picks one.
@@ -65,12 +69,17 @@ impl<'a> Instance<'a> {
             model,
             transforms,
             texture,
+            glow: false,
             cull: true,
             frames: 1,
             frame: 0,
         }
     }
 }
+
+/// Set on a `DrawRun::texture` for a glow pass: draw the slot's glow image (`texture & !GLOW`)
+/// additively and unlit, over the same polygons.
+pub const GLOW: u32 = 1 << 31;
 
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
@@ -113,6 +122,8 @@ struct Poly {
     len: u32,
     shade: f32,
     texture: u32,
+    /// `(frames, frame)` of a glowing instance, to map its sheet UVs back onto the still.
+    glow: Option<(f32, f32)>,
     /// The source face's, kept by every piece cut from it. `None` if degenerate.
     plane: Option<([f32; 3], f32)>,
 }
@@ -207,6 +218,9 @@ impl Buffers {
                             len: 4,
                             shade,
                             texture: inst.texture,
+                            glow: inst
+                                .glow
+                                .then(|| (inst.frames.max(1) as f32, inst.frame as f32)),
                             plane: plane(&view),
                         });
                     }
@@ -401,33 +415,38 @@ impl Buffers {
             if len < 3 {
                 continue;
             }
-            if self.positions.len() / 2 + len > MAX_VERTICES {
-                break;
-            }
 
-            let base = (self.positions.len() / 2) as u16;
-            let color = pack_shade(poly.shade);
-            for v in &self.verts[poly.start as usize..poly.start as usize + len] {
-                let [x, y] = proj.point(v.pos);
-                self.positions.extend_from_slice(&[x, y]);
-                self.uvs.extend_from_slice(&v.uv);
-                self.depths.push(-v.pos[2]);
-                self.colors.push(color);
-            }
+            for pass in 0..=u32::from(poly.glow.is_some()) {
+                if self.positions.len() / 2 + len > MAX_VERTICES {
+                    return;
+                }
+                let base = (self.positions.len() / 2) as u16;
+                let (color, texture, (frames, frame)) = match (pass, poly.glow) {
+                    (1, Some(sheet)) => (0xFFFF_FFFF, poly.texture | GLOW, sheet),
+                    _ => (pack_shade(poly.shade), poly.texture, (1.0, 0.0)),
+                };
+                for v in &self.verts[poly.start as usize..poly.start as usize + len] {
+                    let [x, y] = proj.point(v.pos);
+                    self.positions.extend_from_slice(&[x, y]);
+                    self.uvs.extend_from_slice(&[v.uv[0], v.uv[1] * frames - frame]);
+                    self.depths.push(-v.pos[2]);
+                    self.colors.push(color);
+                }
 
-            for k in 1..len as u16 - 1 {
-                self.indices
-                    .extend_from_slice(&[base, base + k, base + k + 1]);
-            }
+                for k in 1..len as u16 - 1 {
+                    self.indices
+                        .extend_from_slice(&[base, base + k, base + k + 1]);
+                }
 
-            let count = ((len - 2) * 3) as u32;
-            match self.runs.last_mut() {
-                Some(run) if run.texture == poly.texture => run.count += count,
-                _ => self.runs.push(DrawRun {
-                    texture: poly.texture,
-                    start: self.indices.len() as u32 - count,
-                    count,
-                }),
+                let count = ((len - 2) * 3) as u32;
+                match self.runs.last_mut() {
+                    Some(run) if run.texture == texture => run.count += count,
+                    _ => self.runs.push(DrawRun {
+                        texture,
+                        start: self.indices.len() as u32 - count,
+                        count,
+                    }),
+                }
             }
         }
     }
@@ -648,5 +667,39 @@ mod tests {
             Some(1),
             "b wins right"
         );
+    }
+
+    #[test]
+    fn a_glowing_instance_repeats_its_polygons_as_unlit_glow_runs() {
+        let m = model(vec![cube([-8.0; 3], [16.0; 3], 0.0)]);
+        let mut transforms = Vec::new();
+        world_transforms(&m, None, |_| None, &mut transforms);
+        let draw = |glow| {
+            let mut inst = Instance::new(&m, &transforms, 3);
+            inst.glow = glow;
+            (inst.frames, inst.frame) = if glow { (4, 2) } else { (1, 0) };
+            let mut b = Buffers::default();
+            let light = Light { level: 0.0 };
+            b.build(&[inst], &orbit(0.0, 0.0, 400.0), &light, [512.0, 512.0]);
+            b
+        };
+        let plain = draw(false);
+        let lit = draw(true);
+        assert!(plain.runs.iter().all(|r| r.texture == 3));
+        let base: u32 = lit.runs.iter().filter(|r| r.texture == 3).map(|r| r.count).sum();
+        let glow: u32 = lit.runs.iter().filter(|r| r.texture == 3 | GLOW).map(|r| r.count).sum();
+        assert_eq!((base, glow), (plain.indices.len() as u32, plain.indices.len() as u32));
+        let at = lit.runs.iter().position(|r| r.texture == GLOW | 3).unwrap();
+        let first = lit.runs[at].start as usize;
+        assert!(lit.colors[lit.indices[first] as usize] == 0xFFFF_FFFF, "glow is not shaded");
+        let uvs = |b: &Buffers, texture| -> Vec<f32> {
+            let runs = b.runs.iter().filter(|r| r.texture == texture);
+            let indices = runs.flat_map(|r| &b.indices[r.start as usize..(r.start + r.count) as usize]);
+            indices.flat_map(|&i| b.uvs[i as usize * 2..][..2].to_vec()).collect()
+        };
+        let (still, glowing) = (uvs(&plain, 3), uvs(&lit, 3 | GLOW));
+        assert_eq!(still.len(), glowing.len());
+        let off = still.iter().zip(&glowing).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(off < 1e-4, "an animated glow samples the still, off by {off}");
     }
 }
